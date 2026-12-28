@@ -1,0 +1,2967 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,minimum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#1b1210">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>番茄炒蛋 · 灶台模拟器</title>
+<style>
+  html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#16100e;
+    -webkit-tap-highlight-color:transparent;-webkit-user-select:none;user-select:none;
+    touch-action:none;overscroll-behavior:none;
+    font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;}
+  #cv{display:block;width:100vw;height:100vh;touch-action:none;}
+  #boot{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+    flex-direction:column;gap:14px;background:radial-gradient(circle at 50% 40%,#2a1c17,#100b0a);
+    color:#f3d9b8;z-index:9;pointer-events:none;transition:opacity .45s;letter-spacing:2px;}
+  #boot .t1{font-size:22px;font-weight:700;}
+  #boot .t2{font-size:13px;opacity:.62;letter-spacing:1px;}
+  #boot .t3{font-size:12px;opacity:.45;margin-top:10px;animation:blink 1.4s infinite;}
+  @keyframes blink{0%,100%{opacity:.18}50%{opacity:.6}}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="boot"><div class="t1">番茄炒蛋</div><div class="t2">一根手指，从洗菜到出锅</div><div class="t3">点击屏幕开始</div></div>
+<script>
+'use strict';
+(function(){
+const cv=document.getElementById('cv');
+const ctx=cv.getContext('2d',{alpha:false});
+const bgCv=document.createElement('canvas');
+const bgc=bgCv.getContext('2d');
+let DPR=1;
+
+const FONT='"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,-apple-system,sans-serif';
+const KAI='"Kaiti SC","STKaiti",KaiTi,"Songti SC",serif';
+const TAU=Math.PI*2;
+const clamp=(v,a,b)=>v<a?a:(v>b?b:v);
+const lerp=(a,b,t)=>a+(b-a)*t;
+const rnd=(a,b)=>a+Math.random()*(b-a);
+const rndi=(a,b)=>Math.floor(rnd(a,b+1));
+const pick=a=>a[Math.floor(Math.random()*a.length)];
+const easeOut=t=>1-Math.pow(1-t,3);
+const easeIn=t=>t*t*t;
+const easeIO=t=>t<.5?2*t*t:1-Math.pow(-2*t+2,2)/2;
+
+function roundRect(c,x,y,w,h,r){
+  r=Math.min(r,Math.abs(w)/2,Math.abs(h)/2);
+  c.beginPath();
+  c.moveTo(x+r,y);
+  c.arcTo(x+w,y,x+w,y+h,r);
+  c.arcTo(x+w,y+h,x,y+h,r);
+  c.arcTo(x,y+h,x,y,r);
+  c.arcTo(x,y,x+w,y,r);
+  c.closePath();
+}
+function ell(c,x,y,rx,ry,rot){ c.beginPath(); c.ellipse(x,y,Math.max(.1,rx),Math.max(.1,ry),rot||0,0,TAU); }
+
+/* ========================================================================
+   音频：全 WebAudio 合成，无外部资源
+   ======================================================================== */
+const AU={ctx:null,master:null,noise:null,sizzle:null,sizzleF:null,pour:null,pourF:null,amb:null,live:false};
+
+function initAudio(){
+  if(AU.ctx) return;
+  const AC=window.AudioContext||window.webkitAudioContext;
+  if(!AC) return;
+  let c;
+  try{ c=new AC(); }catch(e){ return; }
+  AU.ctx=c;
+  const comp=c.createDynamicsCompressor();
+  comp.threshold.value=-20; comp.knee.value=24; comp.ratio.value=4;
+  comp.attack.value=.003; comp.release.value=.22;
+  const m=c.createGain(); m.gain.value=.9;
+  m.connect(comp); comp.connect(c.destination);
+  AU.master=m;
+
+  const len=Math.floor(c.sampleRate*2);
+  const buf=c.createBuffer(1,len,c.sampleRate);
+  const d=buf.getChannelData(0);
+  for(let i=0;i<len;i++) d[i]=Math.random()*2-1;
+  AU.noise=buf;
+
+  // 油锅底噪（滋滋声）
+  const s1=c.createBufferSource(); s1.buffer=buf; s1.loop=true;
+  const bp=c.createBiquadFilter(); bp.type='bandpass'; bp.frequency.value=2300; bp.Q.value=.9;
+  const g1=c.createGain(); g1.gain.value=0;
+  s1.connect(bp); bp.connect(g1); g1.connect(m); s1.start();
+  AU.sizzle=g1; AU.sizzleF=bp;
+
+  // 倒液体声
+  const s2=c.createBufferSource(); s2.buffer=buf; s2.loop=true;
+  const lp=c.createBiquadFilter(); lp.type='lowpass'; lp.frequency.value=760; lp.Q.value=1.2;
+  const g2=c.createGain(); g2.gain.value=0;
+  s2.connect(lp); lp.connect(g2); g2.connect(m); s2.start();
+  AU.pour=g2; AU.pourF=lp;
+
+  // 环境底噪
+  const s3=c.createBufferSource(); s3.buffer=buf; s3.loop=true;
+  const lp3=c.createBiquadFilter(); lp3.type='lowpass'; lp3.frequency.value=220;
+  const g3=c.createGain(); g3.gain.value=.03;
+  s3.connect(lp3); lp3.connect(g3); g3.connect(m); s3.start();
+  AU.amb=g3;
+
+  AU.live=true;
+}
+function audioOn(){
+  if(!AU.ctx){ initAudio(); }
+  if(AU.ctx&&AU.ctx.state==='suspended'){ AU.ctx.resume(); }
+}
+
+function tone(freq,dur,opt){
+  opt=opt||{};
+  if(!AU.live) return;
+  const c=AU.ctx,t=c.currentTime+(opt.delay||0);
+  const o=c.createOscillator(),g=c.createGain();
+  o.type=opt.type||'sine';
+  o.frequency.setValueAtTime(Math.max(20,freq),t);
+  if(opt.slide) o.frequency.exponentialRampToValueAtTime(Math.max(20,opt.slide),t+dur*.95);
+  const v=opt.vol==null?.16:opt.vol;
+  g.gain.setValueAtTime(.0001,t);
+  g.gain.exponentialRampToValueAtTime(Math.max(.0002,v),t+(opt.atk||.006));
+  g.gain.exponentialRampToValueAtTime(.0001,t+dur);
+  o.connect(g); g.connect(AU.master);
+  o.start(t); o.stop(t+dur+.03);
+}
+function noiseBurst(dur,opt){
+  opt=opt||{};
+  if(!AU.live) return;
+  const c=AU.ctx,t=c.currentTime+(opt.delay||0);
+  const s=c.createBufferSource(); s.buffer=AU.noise; s.loop=true;
+  const f=c.createBiquadFilter();
+  f.type=opt.type||'bandpass';
+  f.frequency.setValueAtTime(opt.f||1200,t);
+  f.Q.value=opt.q||1;
+  if(opt.f2) f.frequency.exponentialRampToValueAtTime(Math.max(40,opt.f2),t+dur);
+  const g=c.createGain();
+  const v=opt.vol==null?.2:opt.vol;
+  g.gain.setValueAtTime(.0001,t);
+  g.gain.exponentialRampToValueAtTime(Math.max(.0002,v),t+(opt.atk||.004));
+  g.gain.exponentialRampToValueAtTime(.0001,t+dur);
+  s.connect(f); f.connect(g); g.connect(AU.master);
+  s.start(t); s.stop(t+dur+.03);
+}
+function setLoop(node,val,ramp){
+  if(!node||!AU.ctx) return;
+  try{ node.gain.setTargetAtTime(val,AU.ctx.currentTime,ramp||.09); }catch(e){ node.gain.value=val; }
+}
+
+const SND={
+  tap(){ tone(880,.045,{type:'triangle',vol:.08,slide:520}); },
+  click(){ noiseBurst(.03,{f:2600,q:2,vol:.12}); tone(520,.04,{type:'square',vol:.05,slide:300}); },
+  ignite(){ noiseBurst(.5,{type:'lowpass',f:260,f2:1100,vol:.24}); tone(72,.42,{vol:.22,slide:44}); tone(180,.2,{type:'sawtooth',vol:.05,delay:.05}); },
+  oilOut(){ noiseBurst(.35,{f:900,q:.7,vol:.12}); },
+  capPop(){ tone(320,.09,{type:'sine',vol:.22,slide:980}); noiseBurst(.05,{f:3200,q:1.4,vol:.1,delay:.01}); },
+  capClose(){ tone(660,.05,{type:'square',vol:.09,slide:520}); noiseBurst(.04,{f:2000,q:2,vol:.09,delay:.05}); tone(420,.05,{type:'square',vol:.07,slide:300,delay:.05}); },
+  knock(power){
+    const p=clamp(power||1,.5,1.6);
+    tone(1180*p,.035,{type:'triangle',vol:.16*p,slide:620});
+    noiseBurst(.05,{f:2400*p,q:1.6,vol:.16*p,type:'highpass'});
+  },
+  crack(){
+    noiseBurst(.16,{f:1800,q:.8,vol:.26,type:'highpass'});
+    tone(520,.14,{type:'triangle',vol:.2,slide:150});
+    noiseBurst(.24,{f:600,q:.6,vol:.12,delay:.05});
+  },
+  plop(){ tone(300,.12,{vol:.2,slide:120}); noiseBurst(.18,{type:'lowpass',f:700,vol:.13,delay:.03}); },
+  sizzleHit(v){ noiseBurst(.55,{f:2600,q:.6,vol:clamp(v||.3,.1,.6)}); },
+  chop(power){
+    const p=clamp(power||1,.5,1.7);
+    noiseBurst(.07,{f:900/p,q:1.2,vol:.24*p,type:'lowpass'});
+    tone(240/p,.06,{type:'sine',vol:.16*p,slide:120});
+    noiseBurst(.05,{f:4200,q:1.2,vol:.06*p,type:'highpass'});
+  },
+  slice(){ noiseBurst(.1,{f:1700,q:.9,vol:.1}); },
+  stir(power){
+    const p=clamp(power||1,.5,1.5);
+    noiseBurst(.14,{f:3200,q:3,vol:.09*p,type:'bandpass'});
+    tone(430+Math.random()*120,.1,{type:'triangle',vol:.05*p,slide:300});
+  },
+  wokRing(){ tone(560,.5,{type:'triangle',vol:.12,slide:440}); tone(840,.35,{type:'sine',vol:.06,slide:700}); },
+  toss(){ noiseBurst(.24,{type:'lowpass',f:1500,f2:300,vol:.2}); SND.wokRing(); },
+  sprinkle(){ noiseBurst(.22,{f:5200,q:.7,vol:.07,type:'highpass'}); },
+  bell(){ [523.25,659.25,783.99,1046.5].forEach((f,i)=>tone(f,.5,{type:'triangle',vol:.13,delay:i*.09})); },
+  coin(){ tone(1320,.07,{type:'square',vol:.1}); tone(1760,.1,{type:'square',vol:.09,delay:.06}); },
+  fail(){ [440,370,294,220].forEach((f,i)=>tone(f,.28,{type:'sawtooth',vol:.09,delay:i*.1})); },
+  meow(){ tone(560,.16,{type:'sine',vol:.1,slide:820}); tone(820,.22,{type:'sine',vol:.08,slide:430,delay:.14}); },
+  gacha(r){
+    const base=r>=3?[523,659,784,1046,1318]:r===2?[440,554,659,880]:[392,494,587];
+    base.forEach((f,i)=>tone(f,.42,{type:'triangle',vol:.12,delay:i*.075}));
+    if(r>=3){ for(let i=0;i<8;i++) tone(1600+i*220,.2,{type:'sine',vol:.04,delay:.3+i*.05}); }
+  },
+  whoosh(){ noiseBurst(.3,{type:'bandpass',f:400,f2:1800,vol:.1}); },
+  buzz(){ tone(120,.18,{type:'sawtooth',vol:.1,slide:90}); },
+  page(){ noiseBurst(.2,{type:'lowpass',f:1400,f2:400,vol:.1}); }
+};
+
+/* ========================================================================
+   震动
+   ======================================================================== */
+let vibOK=false;
+function vib(p){
+  try{
+    if(navigator.vibrate){ navigator.vibrate(p); vibOK=true; }
+  }catch(e){}
+}
+const VIB={
+  tick(){ vib(8); },
+  tap(){ vib(12); },
+  soft(){ vib([10,28,10]); },
+  knock(){ vib([14,26,24]); },
+  chop(){ vib([18,16,10]); },
+  pour(){ vib([6,40,6,40,6]); },
+  toss(){ vib([22,30,26]); },
+  ok(){ vib([12,40,12,40,30]); },
+  bad(){ vib([40,60,40]); },
+  win(){ vib([10,40,10,40,10,40,60]); }
+};
+
+/* ========================================================================
+   存档
+   ======================================================================== */
+const KEY='tomatoEggV5';
+function loadSave(){
+  const def={xp:0,best:0,streak:0,bestStreak:0,opened:0,items:{},shards:0,plays:0,stage:1};
+  try{
+    const s=JSON.parse(localStorage.getItem(KEY)||'null');
+    if(!s||typeof s!=='object') return def;
+    return Object.assign(def,s);
+  }catch(e){ return def; }
+}
+let SAVE=loadSave();
+function persist(){ try{ localStorage.setItem(KEY,JSON.stringify(SAVE)); }catch(e){} }
+
+/* ========================================================================
+   布局
+   ======================================================================== */
+const R={};
+let W=720,H=1560;
+
+function layout(){
+  R.counterY=Math.round(H*0.605);
+  R.pan={x:326,y:Math.round(H*0.425),rx:170,ry:70};
+  R.stoveTop=R.pan.y+R.pan.ry+30;
+  R.stove={x:96,y:R.stoveTop,w:468,h:R.counterY-R.stoveTop+8};
+  R.knob={x:500,y:Math.round((R.stoveTop+R.counterY)/2)+12,r:28};
+  R.handle={x:R.pan.x-R.pan.rx-16,y:R.pan.y-4,r:74};
+  R.board={x:62,y:R.counterY-40,w:250,h:44};
+  R.boardC={x:187,y:R.counterY-30};
+  R.tomatoHome={x:187,y:R.counterY-46};
+  R.plate={x:522,y:R.counterY-16,rx:74,ry:26};
+  R.shelfY=Math.round(H*0.775);
+  R.itemY=R.shelfY-44;
+  R.items=[
+    {id:'egg',x:66,label:'鸡蛋'},
+    {id:'tomato',x:144,label:'番茄'},
+    {id:'oil',x:222,label:'油'},
+    {id:'salt',x:300,label:'盐'},
+    {id:'sugar',x:378,label:'糖'},
+    {id:'scallion',x:456,label:'葱'}
+  ].map(o=>Object.assign({y:R.itemY},o));
+  R.hint={x:222,y:Math.round(H*0.845),w:384,h:64};
+  R.btn={x:492,y:Math.round(H*0.925),r:66};
+  R.cat={x:84,y:Math.round(H*0.938)};
+  R.card={x:340,y:Math.round(H*0.455),w:556,h:Math.min(880,Math.round(H*0.80))};
+}
+
+function resize(){
+  const vw=Math.max(1,window.innerWidth),vh=Math.max(1,window.innerHeight);
+  DPR=Math.min(2,window.devicePixelRatio||1);
+  cv.style.width=vw+'px'; cv.style.height=vh+'px';
+  cv.width=Math.round(vw*DPR); cv.height=Math.round(vh*DPR);
+  W=720;
+  H=Math.round(W*vh/vw);
+  layout();
+  bgCv.width=cv.width; bgCv.height=cv.height;
+  buildBG();
+}
+
+/* ========================================================================
+   全局状态
+   ======================================================================== */
+const g={
+  phase:'intro',        // intro | cook | result
+  t:0,
+  flame:0, targetFlame:0,
+  heat:0,
+  panShake:0, panX:0, panY:0, panRot:0,
+  panVX:0, panVY:0,
+  hold:null,
+  dragging:false,
+  oil:0, oilPool:0, oilPoured:0,
+  eggsInPan:0,
+  tomatoInPan:0,
+  chunks:[],
+  stir:0, stirAngle:0, stirPow:0,
+  toss:0,
+  salt:0, sugar:0, scallion:0,
+  scorch:0, smokeT:0,
+  cook:0, burn:0,
+  step:0,
+  hintT:0, idleT:0,
+  demo:null,
+  cut:0, cuts:0, perfectCuts:0,
+  knifeGlint:0,
+  boardTomato:null,   // {state:'none'|'ready'|'cut', pieces:0}
+  ingredient:{egg:2,tomato:1,oil:1,salt:1,sugar:1,scallion:1},
+  msg:null, msgT:0,
+  cat:{text:'',t:0,x:0},
+  serve:0,
+  result:null,
+  gacha:null,
+  introT:0,
+  combo:0,
+  lastAct:0,
+  stirHold:false, tossHold:false,
+  shakeAmt:0,
+  flash:0,
+  ghostT:0
+};
+
+/* FX 粒子 */
+const FX={parts:[],words:[],rings:[],steam:[],sparks:[]};
+
+function addPart(o){
+  if(FX.parts.length>220) FX.parts.shift();
+  FX.parts.push(Object.assign({x:0,y:0,vx:0,vy:0,g:900,life:0,max:1,size:4,color:'#fff',type:'dot',rot:0,vr:0,alpha:1},o));
+}
+function addWord(x,y,text,opt){
+  opt=opt||{};
+  if(FX.words.length>28) FX.words.shift();
+  FX.words.push({x:x,y:y,text:text,life:0,max:opt.max||1.1,size:opt.size||30,color:opt.color||'#fff7e0',rot:opt.rot||rnd(-.12,.12),vy:opt.vy||-58,scale:opt.scale||1,kai:opt.kai!==false});
+}
+function addRing(x,y,r,color,opt){
+  opt=opt||{};
+  FX.rings.push({x:x,y:y,r0:opt.r0||r,r1:opt.r1||r*2.2,life:0,max:opt.max||.45,color:color||'#ffd08a',w:opt.w||3});
+}
+function shake(v){ g.shakeAmt=Math.min(34,g.shakeAmt+v); }
+function flash(v){ g.flash=Math.min(.85,g.flash+v); }
+
+/* ========================================================================
+   静态背景（缓存）
+   ======================================================================== */
+function buildBG(){
+  const c=bgc;
+  c.setTransform(1,0,0,1,0,0);
+  c.clearRect(0,0,bgCv.width,bgCv.height);
+  c.setTransform(bgCv.width/W,0,0,bgCv.height/H,0,0);
+  drawWall(c);
+  drawWindow(c);
+  drawRack(c);
+  drawWallShelf(c);
+  drawStove(c);
+  drawCounter(c);
+  drawBoard(c);
+  drawPlate(c);
+  drawShelf(c);
+  drawVignette(c);
+}
+
+function drawWall(c){
+  const wg=c.createLinearGradient(0,0,0,R.counterY);
+  wg.addColorStop(0,'#f8ecda'); wg.addColorStop(.5,'#efdcc4'); wg.addColorStop(1,'#e0c6a8');
+  c.fillStyle=wg; c.fillRect(0,0,W,R.counterY);
+
+  const tile=84;
+  c.strokeStyle='rgba(191,155,120,.30)'; c.lineWidth=1.2;
+  for(let x=tile;x<W;x+=tile){ c.beginPath(); c.moveTo(x,0); c.lineTo(x,R.counterY); c.stroke(); }
+  for(let y=tile*.86;y<R.counterY;y+=tile){ c.beginPath(); c.moveTo(0,y); c.lineTo(W,y); c.stroke(); }
+  // 瓷砖微光
+  c.fillStyle='rgba(255,255,255,.22)';
+  for(let y=tile*.86;y<R.counterY;y+=tile){
+    for(let x=0;x<W;x+=tile){
+      c.fillRect(x+3,y+3,tile-6,7);
+    }
+  }
+  // 顶灯
+  const lg=c.createRadialGradient(R.pan.x,40,30,R.pan.x,40,660);
+  lg.addColorStop(0,'rgba(255,238,199,.55)');
+  lg.addColorStop(.55,'rgba(255,232,190,.16)');
+  lg.addColorStop(1,'rgba(255,232,190,0)');
+  c.fillStyle=lg; c.fillRect(0,0,W,R.counterY);
+}
+
+function drawWindow(c){
+  const x=526,y=252,w=150,h=160;
+  // 窗框阴影
+  c.fillStyle='rgba(80,50,30,.18)'; roundRect(c,x-8,y-8,w+16,h+22,10); c.fill();
+  // 玻璃
+  const sg=c.createLinearGradient(x,y,x+w,y+h);
+  sg.addColorStop(0,'#dff0f7'); sg.addColorStop(.45,'#b9d9ea'); sg.addColorStop(1,'#8fbbd4');
+  c.fillStyle=sg; roundRect(c,x,y,w,h,6); c.fill();
+  // 远景
+  c.fillStyle='rgba(255,255,255,.55)';
+  ell(c,x+40,y+62,26,13,0); c.fill();
+  ell(c,x+58,y+58,18,10,0); c.fill();
+  c.fillStyle='rgba(120,150,120,.28)';
+  c.beginPath();
+  c.moveTo(x,y+h*.72); c.quadraticCurveTo(x+w*.28,y+h*.62,x+w*.52,y+h*.74);
+  c.quadraticCurveTo(x+w*.8,y+h*.86,x+w,y+h*.7);
+  c.lineTo(x+w,y+h); c.lineTo(x,y+h); c.closePath(); c.fill();
+  // 斜光
+  c.save();
+  roundRect(c,x,y,w,h,6); c.clip();
+  c.fillStyle='rgba(255,255,255,.22)';
+  c.beginPath(); c.moveTo(x-20,y+h); c.lineTo(x+w*.5,y); c.lineTo(x+w*.78,y); c.lineTo(x+w*.04,y+h); c.closePath(); c.fill();
+  c.restore();
+  // 窗棂
+  c.strokeStyle='#f2ede2'; c.lineWidth=7;
+  c.beginPath(); c.moveTo(x+w/2,y); c.lineTo(x+w/2,y+h); c.stroke();
+  c.beginPath(); c.moveTo(x,y+h*.46); c.lineTo(x+w,y+h*.46); c.stroke();
+  c.strokeStyle='rgba(150,120,90,.25)'; c.lineWidth=1.5;
+  c.beginPath(); c.moveTo(x+w/2,y); c.lineTo(x+w/2,y+h); c.stroke();
+  // 框
+  c.strokeStyle='#c79a6a'; c.lineWidth=9;
+  roundRect(c,x-4,y-4,w+8,h+8,8); c.stroke();
+  c.strokeStyle='rgba(255,255,255,.4)'; c.lineWidth=2.5;
+  roundRect(c,x-8,y-8,w+16,h+16,10); c.stroke();
+  // 窗台
+  c.fillStyle='#b5804f'; roundRect(c,x-16,y+h+2,w+32,14,5); c.fill();
+  c.fillStyle='rgba(255,255,255,.28)'; roundRect(c,x-14,y+h+3,w+28,3,1.5); c.fill();
+  // 小盆栽
+  const px=x+26, py=y+h+2;
+  c.fillStyle='#5e8f43';
+  for(let i=0;i<5;i++){
+    c.save(); c.translate(px,py);
+    c.rotate(-.9+i*.45);
+    c.beginPath(); c.ellipse(0,-16,5,15,0,0,TAU); c.fill();
+    c.restore();
+  }
+  c.fillStyle='#c4643f'; roundRect(c,px-13,py-10,26,20,5); c.fill();
+  c.fillStyle='rgba(255,255,255,.25)'; roundRect(c,px-10,py-8,5,14,2.5); c.fill();
+}
+
+function drawRack(c){
+  const y=Math.round(H*0.128);
+  const x0=286,x1=566;
+  // 挂杆
+  c.save();
+  c.strokeStyle='#8b8580'; c.lineWidth=9; c.lineCap='round';
+  c.beginPath(); c.moveTo(x0,y); c.lineTo(x1,y); c.stroke();
+  c.strokeStyle='#c9c2ba'; c.lineWidth=3.5;
+  c.beginPath(); c.moveTo(x0+6,y-2.5); c.lineTo(x1-6,y-2.5); c.stroke();
+  // 固定座
+  [x0,x1].forEach(x=>{
+    c.fillStyle='#6e6862'; roundRect(c,x-9,y-13,18,26,6); c.fill();
+    c.fillStyle='rgba(255,255,255,.28)'; roundRect(c,x-5,y-9,5,18,2.5); c.fill();
+  });
+  // 挂钩
+  [330,398,466].forEach(x=>{
+    c.strokeStyle='#7b746d'; c.lineWidth=4;
+    c.beginPath(); c.moveTo(x,y+2); c.lineTo(x,y+14); c.arc(x+8,y+14,8,Math.PI,0,true); c.stroke();
+  });
+  // 汤勺
+  c.save(); c.translate(330,y+18);
+  c.strokeStyle='#9aa0a4'; c.lineWidth=5; c.lineCap='round';
+  c.beginPath(); c.moveTo(0,0); c.lineTo(0,74); c.stroke();
+  c.fillStyle='#b6bcc0'; ell(c,-2,92,20,23,.1); c.fill();
+  c.fillStyle='rgba(255,255,255,.5)'; ell(c,-8,86,8,10,.1); c.fill();
+  c.restore();
+  // 漏勺
+  c.save(); c.translate(398,y+18);
+  c.strokeStyle='#9aa0a4'; c.lineWidth=5; c.lineCap='round';
+  c.beginPath(); c.moveTo(0,0); c.lineTo(0,68); c.stroke();
+  c.fillStyle='#b0b6ba'; ell(c,0,86,26,18,0); c.fill();
+  c.fillStyle='#7d8488';
+  for(let i=0;i<7;i++){ ell(c,-16+i*5.4,84,2.2,2.2,0); c.fill(); }
+  c.restore();
+}
+
+function drawWallShelf(c){
+  const y=Math.round(H*0.245), x=26, w=186;
+  // 支架
+  c.fillStyle='#7b5a3c'; c.fillRect(x+16,y+6,9,16); c.fillRect(x+w-26,y+6,9,16);
+  // 板
+  const gx=c.createLinearGradient(0,y,0,y+15);
+  gx.addColorStop(0,'#c69a6c'); gx.addColorStop(1,'#8d6440');
+  c.fillStyle=gx; roundRect(c,x,y,w,15,4); c.fill();
+  c.fillStyle='rgba(0,0,0,.16)'; c.fillRect(x+3,y+13,w-6,4);
+  // 罐子们
+  const jars=[{x:x+30,h:52,w:34,col:'#c9553f'},{x:x+80,h:38,w:30,col:'#e2b34b'},{x:x+126,h:58,w:36,col:'#7d9a56'}];
+  jars.forEach((j,i)=>{
+    c.fillStyle='rgba(0,0,0,.12)'; ell(c,j.x+3,y-j.h*0.5,8,j.h*0.42,0); c.fill();
+    const jg=c.createLinearGradient(j.x-j.w/2,0,j.x+j.w/2,0);
+    jg.addColorStop(0,'rgba(255,255,255,.5)');
+    jg.addColorStop(.35,j.col);
+    jg.addColorStop(1,'rgba(0,0,0,.28)');
+    c.fillStyle=jg; roundRect(c,j.x-j.w/2,y-j.h,j.w,j.h,7); c.fill();
+    c.fillStyle='#5f4630'; roundRect(c,j.x-j.w/2-2,y-j.h-9,j.w+4,11,4); c.fill();
+    c.fillStyle='rgba(255,255,255,.32)'; roundRect(c,j.x-j.w/2+4,y-j.h+7,4,j.h-16,2); c.fill();
+  });
+}
+
+function drawStove(c){
+  const s=R.stove;
+  // 台面暗影
+  c.fillStyle='rgba(70,45,30,.28)'; ell(c,R.pan.x,R.stoveTop+8,246,34,0); c.fill();
+  // 面板
+  const pg=c.createLinearGradient(s.x,0,s.x+s.w,0);
+  pg.addColorStop(0,'#2b2928'); pg.addColorStop(.35,'#3c3937'); pg.addColorStop(.7,'#2f2c2b'); pg.addColorStop(1,'#211f1e');
+  c.fillStyle=pg; roundRect(c,s.x,s.y,s.w,s.h,18); c.fill();
+  // 顶部不锈钢边
+  const tg=c.createLinearGradient(0,s.y,0,s.y+16);
+  tg.addColorStop(0,'#8d8a86'); tg.addColorStop(1,'#565250');
+  c.fillStyle=tg; roundRect(c,s.x,s.y-6,s.w,16,8); c.fill();
+  // 炉头
+  c.fillStyle='#171616'; ell(c,R.pan.x,s.y+26,132,32,0); c.fill();
+  c.strokeStyle='#4b4744'; c.lineWidth=3;
+  ell(c,R.pan.x,s.y+26,104,24,0); c.stroke();
+  ell(c,R.pan.x,s.y+26,72,17,0); c.stroke();
+  // 灶眼支架
+  c.strokeStyle='#5d5854'; c.lineWidth=6; c.lineCap='round';
+  for(let i=0;i<4;i++){
+    const a=Math.PI*0.15+i*Math.PI/2;
+    c.beginPath();
+    c.moveTo(R.pan.x+Math.cos(a)*44,s.y+26+Math.sin(a)*13);
+    c.lineTo(R.pan.x+Math.cos(a)*108,s.y+26+Math.sin(a)*27);
+    c.stroke();
+  }
+  // 旋钮
+  const k=R.knob;
+  c.fillStyle='rgba(0,0,0,.4)'; ell(c,k.x+2,k.y+4,k.r*.86,k.r*.86,0); c.fill();
+  const kg=c.createRadialGradient(k.x-10,k.y-12,4,k.x,k.y,k.r);
+  kg.addColorStop(0,'#5d5a57'); kg.addColorStop(1,'#232120');
+  c.fillStyle=kg; ell(c,k.x,k.y,k.r,k.r,0); c.fill();
+  c.strokeStyle='rgba(255,255,255,.22)'; c.lineWidth=1.5; ell(c,k.x,k.y,k.r-2,k.r-2,0); c.stroke();
+  // 刻度
+  c.strokeStyle='rgba(255,255,255,.18)'; c.lineWidth=2;
+  for(let i=0;i<5;i++){
+    const a=-Math.PI*.75+i*Math.PI*.37;
+    c.beginPath();
+    c.moveTo(k.x+Math.cos(a)*(k.r+16),k.y+Math.sin(a)*(k.r+16));
+    c.lineTo(k.x+Math.cos(a)*(k.r+6),k.y+Math.sin(a)*(k.r+6));
+    c.stroke();
+  }
+  // 小 logo
+  c.fillStyle='rgba(255,255,255,.13)';
+  c.font='600 13px '+FONT; c.textAlign='left'; c.textBaseline='middle';
+  c.fillText('HUO-HOU  火候',s.x+26,s.y+s.h-24);
+}
+
+function drawCounter(c){
+  const y=R.counterY;
+  // 台面
+  const cg=c.createLinearGradient(0,y-18,0,y+26);
+  cg.addColorStop(0,'#a97044'); cg.addColorStop(.35,'#8d5a33'); cg.addColorStop(1,'#6b4225');
+  c.fillStyle=cg; c.fillRect(0,y-18,W,44);
+  c.fillStyle='rgba(255,255,255,.22)'; c.fillRect(0,y-18,W,5);
+  c.fillStyle='rgba(0,0,0,.22)'; c.fillRect(0,y+22,W,5);
+  // 木纹
+  c.strokeStyle='rgba(60,34,18,.18)'; c.lineWidth=1.2;
+  for(let i=0;i<9;i++){
+    c.beginPath();
+    c.moveTo(0,y-10+i*5+rnd(-1,1));
+    c.bezierCurveTo(180,y-14+i*5,420,y-6+i*5,W,y-11+i*5);
+    c.stroke();
+  }
+  // 柜体
+  const fg=c.createLinearGradient(0,y+26,0,H);
+  fg.addColorStop(0,'#5c3a25'); fg.addColorStop(1,'#3a2316');
+  c.fillStyle=fg; c.fillRect(0,y+26,W,H-y-26);
+  // 柜门
+  c.strokeStyle='rgba(0,0,0,.3)'; c.lineWidth=2;
+  c.beginPath(); c.moveTo(0,y+112); c.lineTo(W,y+112); c.stroke();
+  c.beginPath(); c.moveTo(300,y+26); c.lineTo(300,H); c.stroke();
+  c.fillStyle='rgba(255,255,255,.05)';
+  c.fillRect(6,y+34,282,H-y-60);
+  c.fillRect(310,y+34,Math.max(0,W-320),H-y-60);
+  // 把手
+  c.fillStyle='#b9a68f';
+  roundRect(c,132,y+64,72,9,4); c.fill();
+  roundRect(c,436,y+64,72,9,4); c.fill();
+  c.fillStyle='rgba(255,255,255,.4)'; roundRect(c,132,y+64,72,3,2); c.fill();
+  roundRect(c,436,y+64,72,3,2); c.fill();
+}
+
+function drawBoard(c){
+  const b=R.board;
+  // 阴影
+  c.fillStyle='rgba(40,22,12,.30)'; roundRect(c,b.x+6,b.y+10,b.w,b.h,10); c.fill();
+  // 板身
+  const bg1=c.createLinearGradient(0,b.y,0,b.y+b.h);
+  bg1.addColorStop(0,'#d8ad78'); bg1.addColorStop(1,'#b78752');
+  c.fillStyle=bg1; roundRect(c,b.x,b.y,b.w,b.h,9); c.fill();
+  // 厚度
+  c.fillStyle='#8d6136'; roundRect(c,b.x,b.y+b.h-9,b.w,14,7); c.fill();
+  // 木纹
+  c.strokeStyle='rgba(120,74,36,.22)'; c.lineWidth=1.1;
+  for(let i=0;i<6;i++){
+    c.beginPath();
+    c.moveTo(b.x+10,b.y+8+i*7);
+    c.bezierCurveTo(b.x+70,b.y+4+i*7,b.x+150,b.y+12+i*7,b.x+b.w-10,b.y+7+i*7);
+    c.stroke();
+  }
+  // 高光
+  c.fillStyle='rgba(255,255,255,.25)'; roundRect(c,b.x+8,b.y+4,b.w-16,5,3); c.fill();
+  // 提手孔
+  c.fillStyle='rgba(90,56,28,.55)'; ell(c,b.x+b.w-20,b.y+b.h*.55,6,6,0); c.fill();
+}
+
+function drawPlate(c){
+  const p=R.plate;
+  c.fillStyle='rgba(40,22,12,.26)'; ell(c,p.x+4,p.y+8,p.rx*1.02,p.ry*1.02,0); c.fill();
+  const pg=c.createRadialGradient(p.x-14,p.y-12,6,p.x,p.y,p.rx*1.15);
+  pg.addColorStop(0,'#ffffff'); pg.addColorStop(.7,'#f4f0e8'); pg.addColorStop(1,'#ddd6c9');
+  c.fillStyle=pg; ell(c,p.x,p.y,p.rx,p.ry,0); c.fill();
+  c.strokeStyle='#c9beac'; c.lineWidth=2; ell(c,p.x,p.y,p.rx*.98,p.ry*.96,0); c.stroke();
+  c.strokeStyle='#7fa6b8'; c.lineWidth=3;
+  c.beginPath(); c.ellipse(p.x,p.y,p.rx*.72,p.ry*.7,0,0,TAU); c.stroke();
+  c.fillStyle='rgba(255,255,255,.85)'; ell(c,p.x,p.y,p.rx*.58,p.ry*.56,0); c.fill();
+  c.fillStyle='rgba(255,255,255,.7)'; ell(c,p.x-16,p.y-8,12,5,-.3); c.fill();
+}
+
+function drawShelf(c){
+  const y=R.shelfY;
+  c.fillStyle='rgba(0,0,0,.3)'; c.fillRect(0,y-8,W,8);
+  const sg=c.createLinearGradient(0,y,0,y+18);
+  sg.addColorStop(0,'#9a6440'); sg.addColorStop(1,'#6b4225');
+  c.fillStyle=sg; roundRect(c,24,y,552,18,6); c.fill();
+  c.fillStyle='rgba(255,255,255,.24)'; roundRect(c,26,y,548,4,2); c.fill();
+  // 底部支撑阴影
+  c.fillStyle='rgba(0,0,0,.22)'; c.fillRect(28,y+18,544,10);
+}
+
+function drawVignette(c){
+  const vg=c.createRadialGradient(W/2,H*.42,H*.18,W/2,H*.5,H*.78);
+  vg.addColorStop(0,'rgba(0,0,0,0)');
+  vg.addColorStop(.7,'rgba(30,14,6,.14)');
+  vg.addColorStop(1,'rgba(20,8,2,.46)');
+  c.fillStyle=vg; c.fillRect(0,0,W,H);
+}
+
+/* ========================================================================
+   动态绘制：火 / 锅 / 内容物
+   ======================================================================== */
+function drawFlameBack(c){
+  const f=g.flame;
+  if(f<=0.01) return;
+  const cx=R.pan.x+g.panX;
+  const baseY=R.stoveTop+4;
+  const t=g.t;
+  // 光晕
+  const gy=R.pan.y+g.panY+R.pan.ry*.7;
+  const gl=c.createRadialGradient(cx,gy,16,cx,gy,300*f);
+  gl.addColorStop(0,'rgba(255,150,50,.26)');
+  gl.addColorStop(.4,'rgba(255,130,40,.12)');
+  gl.addColorStop(1,'rgba(255,120,0,0)');
+  c.fillStyle=gl; ell(c,cx,gy,300*f,150*f,0); c.fill();
+
+  c.save();
+  c.globalCompositeOperation='lighter';
+  // 外焰：贴着灶眼往上冒的舌状火苗
+  for(let i=0;i<11;i++){
+    const x=cx-140+i*28+Math.sin(t*2.6+i)*5;
+    const hgt=(66+Math.sin(t*6.4+i*1.7)*18)*f;
+    const w=(11+Math.sin(t*4+i)*2);
+    const fl=c.createLinearGradient(x,baseY,x,baseY-hgt);
+    fl.addColorStop(0,'rgba(255,236,170,.6)');
+    fl.addColorStop(.45,'rgba(255,164,60,.34)');
+    fl.addColorStop(1,'rgba(255,90,20,0)');
+    c.fillStyle=fl;
+    c.beginPath();
+    c.moveTo(x-w,baseY);
+    c.quadraticCurveTo(x-w*.55,baseY-hgt*.55,x+Math.sin(t*8+i)*4,baseY-hgt);
+    c.quadraticCurveTo(x+w*.55,baseY-hgt*.55,x+w,baseY);
+    c.closePath(); c.fill();
+  }
+  // 内焰（蓝）
+  for(let i=0;i<8;i++){
+    const x=cx-98+i*28+Math.sin(t*3.4+i)*3;
+    const hgt=(32+Math.sin(t*9+i)*9)*f;
+    const fl=c.createLinearGradient(x,baseY,x,baseY-hgt);
+    fl.addColorStop(0,'rgba(190,235,255,.5)');
+    fl.addColorStop(1,'rgba(70,140,255,0)');
+    c.fillStyle=fl;
+    c.beginPath();
+    c.moveTo(x-6,baseY);
+    c.quadraticCurveTo(x,baseY-hgt*.7,x+6,baseY);
+    c.closePath(); c.fill();
+  }
+  c.restore();
+}
+
+function drawFrontFlames(c){
+  const f=g.flame;
+  if(f<=0.05) return;
+  const cx=R.pan.x+g.panX;
+  const by=R.pan.y+g.panY+R.pan.ry*0.74;
+  const t=g.t;
+  c.save();
+  c.globalCompositeOperation='lighter';
+  for(let s=-1;s<=1;s+=2){
+    for(let i=0;i<4;i++){
+      const x=cx+s*(92+i*24)+Math.sin(t*5.4+i*1.3)*4;
+      const hgt=(30+i*8+Math.sin(t*9+i)*8)*f;
+      const lean=s*(8+i*3);
+      const fl=c.createLinearGradient(x,by,x+lean,by-hgt);
+      fl.addColorStop(0,'rgba(255,225,150,.42)');
+      fl.addColorStop(.55,'rgba(255,142,44,.24)');
+      fl.addColorStop(1,'rgba(255,90,20,0)');
+      c.fillStyle=fl;
+      c.beginPath();
+      c.moveTo(x-9,by);
+      c.quadraticCurveTo(x-4,by-hgt*.55,x+lean,by-hgt);
+      c.quadraticCurveTo(x+5,by-hgt*.55,x+9,by);
+      c.closePath(); c.fill();
+    }
+  }
+  c.restore();
+}
+
+function drawPan(c){
+  const rx=R.pan.rx, ry=R.pan.ry;
+  c.save();
+  c.translate(R.pan.x+g.panX, R.pan.y+g.panY);
+  c.rotate(g.panRot);
+
+  // 投影
+  c.fillStyle='rgba(30,16,8,.34)';
+  ell(c,4,ry*1.5,rx*.96,34,0); c.fill();
+
+  // 手柄
+  c.save();
+  c.rotate(-0.16);
+  const hg=c.createLinearGradient(-rx-96,-14,-rx-10,14);
+  hg.addColorStop(0,'#3c3a38'); hg.addColorStop(.5,'#5b5754'); hg.addColorStop(1,'#322f2d');
+  c.fillStyle=hg; roundRect(c,-rx-106,-13,104,26,12); c.fill();
+  c.fillStyle='rgba(255,255,255,.18)'; roundRect(c,-rx-100,-9,92,6,3); c.fill();
+  c.fillStyle='#22201f'; ell(c,-rx-8,0,14,18,0); c.fill();
+  c.restore();
+
+  // 锅体
+  const pg=c.createLinearGradient(0,-ry,0,ry*1.9);
+  pg.addColorStop(0,'#4c4744'); pg.addColorStop(.4,'#322e2c'); pg.addColorStop(1,'#1b1917');
+  c.fillStyle=pg;
+  c.beginPath();
+  c.ellipse(0,ry*.55,rx,ry*.86,0,0,Math.PI,false);
+  c.closePath(); c.fill();
+  c.beginPath();
+  c.ellipse(0,ry*.55,rx,ry,0,Math.PI,0,true);
+  c.fill();
+
+  // 锅内
+  const inner=c.createRadialGradient(-40,-20,10,0,10,rx*1.1);
+  inner.addColorStop(0,'#5e5650'); inner.addColorStop(.6,'#3d3733'); inner.addColorStop(1,'#2a2523');
+  c.fillStyle=inner; ell(c,0,0,rx*.985,ry*.985,0); c.fill();
+
+  // 锅内焦痕（随火候累积）
+  if(g.scorch>0.02){
+    c.save();
+    ell(c,0,0,rx*.985,ry*.985,0); c.clip();
+    const sc=g.scorch;
+    for(let i=0;i<9;i++){
+      const a=(i*2.399)%TAU, rr2=(0.35+((i*37)%50)/100)*rx;
+      c.fillStyle='rgba(38,20,8,'+(0.10+sc*0.34)+')';
+      ell(c,Math.cos(a)*rr2,Math.sin(a)*rr2*0.42,26+sc*22,10+sc*8,a); c.fill();
+    }
+    c.restore();
+  }
+
+  // 油光
+  if(g.oilPool>0.02){
+    const oa=clamp(g.oilPool,0,1);
+    const og=c.createRadialGradient(-30,-10,4,-10,0,rx*.8);
+    og.addColorStop(0,'rgba(255,214,120,'+(0.4*oa)+')');
+    og.addColorStop(.6,'rgba(226,160,52,'+(0.3*oa)+')');
+    og.addColorStop(1,'rgba(180,110,20,'+(0.12*oa)+')');
+    c.fillStyle=og;
+    ell(c,0,2,rx*.72,ry*.62,0); c.fill();
+    // 油面反光
+    c.strokeStyle='rgba(255,255,235,'+(0.2*oa)+')'; c.lineWidth=2;
+    c.beginPath(); c.ellipse(-18,-6,52,13,-.12,Math.PI*1.05,Math.PI*1.6); c.stroke();
+  }
+
+  // 锅沿
+  c.strokeStyle='#5d5852'; c.lineWidth=13;
+  ell(c,0,0,rx*.99,ry*.99,0); c.stroke();
+  c.strokeStyle='#8b857e'; c.lineWidth=5;
+  ell(c,0,0,rx*.99,ry*.99,0); c.stroke();
+  c.strokeStyle='rgba(255,255,255,.35)'; c.lineWidth=2.2;
+  c.beginPath(); c.ellipse(0,0,rx*.99,ry*.99,0,Math.PI*1.08,Math.PI*1.72); c.stroke();
+
+  // 锅沿焦边
+  if(g.scorch>0.03){
+    const sc=g.scorch;
+    c.save();
+    c.strokeStyle='rgba(52,26,10,'+(0.22+sc*0.45)+')';
+    c.lineWidth=11; c.lineCap='round';
+    for(let i=0;i<7;i++){
+      const a0=(i*.9+g.t*.02)%TAU;
+      c.beginPath();
+      c.ellipse(0,0,rx*.99,ry*.99,0,a0,a0+.35+sc*.5);
+      c.stroke();
+    }
+    c.restore();
+  }
+
+  drawContents(c);
+  c.restore();
+}
+
+function drawContents(c){
+  if(g.phase==='serving') return;
+  const rx=R.pan.rx, ry=R.pan.ry;
+  const n=g.chunks.length;
+  for(let i=0;i<n;i++){
+    const ch=g.chunks[i];
+    const ck=clamp(ch.cook,0,1.4);
+    c.save();
+    c.translate(ch.x,ch.y);
+    c.rotate(ch.rot);
+    // 阴影
+    c.fillStyle='rgba(60,30,10,.28)';
+    ell(c,2,3,ch.r*1.05,ch.r*.62,0); c.fill();
+    if(ch.k==='egg'){
+      const cl=ck<.5?lerp(255,250,ck):lerp(250,196,(ck-.5)/.9);
+      const cg=ck<.5?lerp(246,208,ck):lerp(208,120,(ck-.5)/.9);
+      const cb=ck<.5?lerp(225,120,ck):lerp(120,52,(ck-.5)/.9);
+      c.fillStyle='rgb('+(cl|0)+','+(cg|0)+','+(cb|0)+')';
+      c.beginPath();
+      c.ellipse(0,0,ch.r,ch.r*.72,0,0,TAU); c.fill();
+      c.fillStyle='rgba(255,255,255,.4)';
+      ell(c,-ch.r*.35,-ch.r*.24,ch.r*.34,ch.r*.16,-.4); c.fill();
+    }else if(ch.k==='yolk'){
+      const yy=clamp(ck,0,1);
+      c.fillStyle='rgb('+(255)+','+(Math.round(lerp(198,120,yy)))+','+(Math.round(lerp(40,20,yy)))+')';
+      ell(c,0,0,ch.r,ch.r*.86,0); c.fill();
+      c.fillStyle='rgba(255,255,255,.5)'; ell(c,-ch.r*.3,-ch.r*.3,ch.r*.28,ch.r*.2,0); c.fill();
+    }else if(ch.k==='tomato'){
+      const yy=clamp(ck,0,1);
+      c.fillStyle='rgb('+(Math.round(lerp(226,140,yy)))+','+(Math.round(lerp(62,44,yy)))+','+(Math.round(lerp(44,26,yy)))+')';
+      c.beginPath();
+      c.moveTo(-ch.r,0);
+      c.quadraticCurveTo(-ch.r*.5,-ch.r*.8,ch.r*.2,-ch.r*.62);
+      c.quadraticCurveTo(ch.r*.95,-ch.r*.3,ch.r*.85,ch.r*.3);
+      c.quadraticCurveTo(ch.r*.4,ch.r*.8,-ch.r*.3,ch.r*.6);
+      c.closePath(); c.fill();
+      c.fillStyle='rgba(255,180,150,.35)';
+      ell(c,-ch.r*.2,-ch.r*.2,ch.r*.4,ch.r*.22,-.4); c.fill();
+    }else if(ch.k==='scallion'){
+      c.strokeStyle='#6fbb4a'; c.lineWidth=3.4; c.lineCap='round';
+      c.beginPath(); c.moveTo(-ch.r*.8,0); c.lineTo(ch.r*.8,ch.r*.2); c.stroke();
+    }
+    c.restore();
+  }
+  // 蒸汽
+  if(g.cook>0.1&&g.flame>0.1&&FX.steam.length<40&&Math.random()<0.06){
+    FX.steam.push({x:rnd(-60,60),y:rnd(-10,10),vx:rnd(-8,8),vy:rnd(-34,-18),life:0,max:rnd(1.1,1.9),r:rnd(8,18)});
+  }
+}
+
+/* ========================================================================
+   食材绘制
+   ======================================================================== */
+function itemScale(id){ return 1; }
+
+function drawEgg(c,x,y,rot,scl,shadow){
+  c.save();
+  c.translate(x,y); c.rotate(rot||0); c.scale(scl||1,scl||1);
+  if(shadow){ c.fillStyle='rgba(40,20,8,.28)'; ell(c,3,39,20,7,0); c.fill(); }
+  const eg=c.createRadialGradient(-7,-10,3,0,0,26);
+  eg.addColorStop(0,'#fffaf0'); eg.addColorStop(.55,'#f6e3c6'); eg.addColorStop(1,'#d9bf9c');
+  c.fillStyle=eg;
+  c.beginPath(); c.ellipse(0,0,20,26,0,0,TAU); c.fill();
+  c.fillStyle='rgba(255,255,255,.65)'; ell(c,-6,-9,6.5,9,-.3); c.fill();
+  c.strokeStyle='rgba(160,128,96,.35)'; c.lineWidth=1.2;
+  ell(c,0,0,20,26,0); c.stroke();
+  c.restore();
+}
+
+function drawTomatoWhole(c,x,y,rot,scl,shadow){
+  c.save();
+  c.translate(x,y); c.rotate(rot||0); c.scale(scl||1,scl||1);
+  if(shadow){ c.fillStyle='rgba(40,20,8,.3)'; ell(c,2,36,24,8,0); c.fill(); }
+  const tg=c.createRadialGradient(-8,-10,4,0,0,30);
+  tg.addColorStop(0,'#ff7a5e'); tg.addColorStop(.5,'#e23f2c'); tg.addColorStop(1,'#a5231a');
+  c.fillStyle=tg; ell(c,0,0,24,24,0); c.fill();
+  c.fillStyle='rgba(255,255,255,.5)'; ell(c,-8,-9,6,8,-.4); c.fill();
+  c.fillStyle='#4f8a3a';
+  for(let i=0;i<5;i++){
+    const a=-Math.PI/2+i*TAU/5;
+    c.save(); c.rotate(a); c.beginPath();
+    c.moveTo(0,-19); c.quadraticCurveTo(5,-30,0,-33); c.quadraticCurveTo(-5,-30,0,-19);
+    c.closePath(); c.fill(); c.restore();
+  }
+  c.fillStyle='#3d6b2c'; ell(c,0,-22,3.5,4.5,0); c.fill();
+  c.restore();
+}
+
+function drawBottle(c,x,y,rot,scl,kind,capOpen){
+  c.save();
+  c.translate(x,y); c.rotate(rot||0); c.scale(scl||1,scl||1);
+  const isOil=kind==='oil';
+  const col=isOil?'#e0a83c':(kind==='salt'?'#9fc3d8':'#b07c46');
+  // 阴影
+  c.fillStyle='rgba(40,20,8,.28)'; ell(c,3,40,20,6,0); c.fill();
+  const bg1=c.createLinearGradient(-22,0,22,0);
+  bg1.addColorStop(0,'rgba(255,255,255,.55)');
+  bg1.addColorStop(.28,col);
+  bg1.addColorStop(1,'rgba(0,0,0,.34)');
+  c.fillStyle=bg1;
+  let capY;
+  if(isOil){
+    roundRect(c,-21,-14,42,54,12); c.fill();
+    c.fillStyle='rgba(255,255,255,.35)'; roundRect(c,-15,-8,7,40,3.5); c.fill();
+    c.fillStyle='rgba(228,208,168,.6)'; roundRect(c,-10,-36,20,26,5); c.fill();
+    c.fillStyle='rgba(255,255,255,.3)'; roundRect(c,-7,-32,4,20,2); c.fill();
+    capY=-44;
+  }else{
+    roundRect(c,-24,-10,48,50,10); c.fill();
+    c.fillStyle='rgba(255,255,255,.32)'; roundRect(c,-18,-4,6,36,3); c.fill();
+    c.fillStyle='rgba(255,255,255,.16)'; roundRect(c,-24,-10,48,13,8); c.fill();
+    capY=-19;
+  }
+  // 标签
+  if(isOil){
+    c.fillStyle='rgba(255,248,230,.94)'; roundRect(c,-19,0,38,24,5); c.fill();
+    c.fillStyle='#c0392b'; c.font='700 15px '+FONT; c.textAlign='center'; c.textBaseline='middle';
+    c.fillText('油',0,12);
+  }else{
+    c.fillStyle='rgba(255,255,255,.78)'; roundRect(c,-17,8,34,16,4); c.fill();
+    c.fillStyle='#4a4038'; c.font='700 14px '+FONT; c.textAlign='center'; c.textBaseline='middle';
+    c.fillText(kind==='salt'?'盐':'糖',0,16);
+  }
+  c.restore();
+
+  // 盖子
+  c.save();
+  c.translate(x,y); c.rotate(rot||0);
+  if(capOpen){ c.translate(24,capY-6); c.rotate(1.0); }
+  else{ c.translate(0,capY); }
+  const cw=isOil?26:32, chh=isOil?15:12;
+  const cg=c.createLinearGradient(-cw/2,0,cw/2,0);
+  if(isOil){ cg.addColorStop(0,'#e05a45'); cg.addColorStop(1,'#96281c'); }
+  else{ cg.addColorStop(0,'#8d8d8d'); cg.addColorStop(1,'#575757'); }
+  c.fillStyle=cg;
+  roundRect(c,-cw/2,-chh/2,cw,chh,4); c.fill();
+  c.fillStyle='rgba(255,255,255,.32)';
+  roundRect(c,-cw/2+3,-chh/2+2,cw-6,3.5,1.8); c.fill();
+  // 盐罐孔
+  if(!isOil&&!capOpen){
+    c.fillStyle='rgba(255,255,255,.5)';
+    for(let i=0;i<3;i++){ ell(c,-6+i*6,-chh/2-1,1.6,1.6,0); c.fill(); }
+  }
+  c.restore();
+}
+
+function drawScallion(c,x,y,rot,scl){
+  c.save();
+  c.translate(x,y); c.rotate(rot||0); c.scale(scl||1,scl||1);
+  c.fillStyle='rgba(40,20,8,.26)'; ell(c,2,34,16,5,0); c.fill();
+  c.strokeStyle='#5fa93f'; c.lineWidth=7; c.lineCap='round';
+  for(let i=-1;i<=1;i++){
+    c.beginPath(); c.moveTo(i*8,26); c.quadraticCurveTo(i*14,-4,i*6,-34); c.stroke();
+  }
+  c.strokeStyle='#f2f6e0'; c.lineWidth=7;
+  c.beginPath(); c.moveTo(-8,24); c.lineTo(-8,12); c.stroke();
+  c.beginPath(); c.moveTo(0,26); c.lineTo(0,14); c.stroke();
+  c.restore();
+}
+
+function doesItemExist(id){ return (g.ingredient[id]||0)>0; }
+
+function drawItems(c){
+  const list=R.items;
+  for(let i=0;i<list.length;i++){
+    const it=list[i];
+    if(g.hold&&g.hold.id===it.id) continue;
+    if(it.id==='tomato'&&g.boardTomato) continue;
+    if(!doesItemExist(it.id)) continue;
+    let y=it.y;
+    if(g.hold&&g.hold.id===it.id) y-=6;
+    // 影子
+    c.fillStyle='rgba(20,10,4,.28)'; ell(c,it.x,it.y+42,32,8,0); c.fill();
+    if(it.id==='egg'){
+      drawEgg(c,it.x-11,y-2,-.14,.92,false);
+      if(g.ingredient.egg>1) drawEgg(c,it.x+13,y+2,.16,.92,false);
+      if(g.eggKnocks>0){
+        c.save(); c.translate(it.x-11,y-2); c.rotate(-.14);
+        c.strokeStyle='rgba(120,88,56,.8)'; c.lineWidth=2;
+        c.beginPath(); c.moveTo(-6,-14); c.lineTo(0,-5); c.lineTo(-5,2); c.stroke();
+        c.restore();
+      }
+      // 蛋托
+      c.fillStyle='#b9a389'; roundRect(c,it.x-30,y+16,60,20,7); c.fill();
+      c.fillStyle='rgba(255,255,255,.28)'; roundRect(c,it.x-26,y+18,52,4,2); c.fill();
+    }else if(it.id==='tomato'){
+      drawTomatoWhole(c,it.x,y,0,1,false);
+    }else if(it.id==='oil'||it.id==='salt'||it.id==='sugar'){
+      drawBottle(c,it.x,y,0,1,it.id,false);
+    }else if(it.id==='scallion'){
+      drawScallion(c,it.x,y+2,0,1);
+    }
+  }
+}
+
+/* ========================================================================
+   手
+   ======================================================================== */
+function drawHand(c,x,y,rot,mode,scl){
+  // mode: 'grip' 抓握 | 'pinch' 捏 | 'open' 张开 | 'shake' 抓锅把
+  c.save();
+  c.translate(x,y); c.rotate(rot||0); c.scale(scl||1,scl||1);
+  const skin='#f2c39c', skinD='#d9a179', skinL='#ffdcbb';
+  // 袖子
+  c.fillStyle='#4b5b6e';
+  roundRect(c,-4,34,64,54,16); c.fill();
+  c.fillStyle='#5d7085'; roundRect(c,-2,36,20,48,9); c.fill();
+  // 手背
+  const hg=c.createLinearGradient(0,0,44,40);
+  hg.addColorStop(0,skinL); hg.addColorStop(1,skin);
+  c.fillStyle=hg;
+  roundRect(c,2,2,42,48,17); c.fill();
+  // 手指
+  c.fillStyle=skin;
+  if(mode==='grip'){
+    for(let i=0;i<3;i++){
+      roundRect(c,-8+i*13,-6,11,26,5.5); c.fill();
+    }
+    c.fillStyle=skinD;
+    roundRect(c,4,-2,32,9,4.5); c.fill();
+  }else if(mode==='pinch'){
+    roundRect(c,-4,-2,11,20,5); c.fill();
+    roundRect(c,12,-6,11,22,5); c.fill();
+  }else if(mode==='shake'){
+    for(let i=0;i<3;i++){ roundRect(c,-6+i*13,0,11,24,5.5); c.fill(); }
+  }else{
+    for(let i=0;i<4;i++){ roundRect(c,-6+i*12,-14,10,30,5); c.fill(); }
+  }
+  // 高光
+  c.fillStyle='rgba(255,255,255,.22)'; roundRect(c,8,8,10,28,5); c.fill();
+  c.strokeStyle='rgba(160,110,80,.35)'; c.lineWidth=1.4;
+  roundRect(c,2,2,42,48,17); c.stroke();
+  c.restore();
+}
+
+function drawSpatula(c,x,y,rot,scl){
+  c.save();
+  c.translate(x,y); c.rotate(rot||0); c.scale(scl||1,scl||1);
+  // 木柄
+  c.fillStyle='#9b6b3f'; roundRect(c,-8,10,16,78,7); c.fill();
+  c.fillStyle='rgba(255,255,255,.25)'; roundRect(c,-5,16,5,62,2.5); c.fill();
+  // 金属杆
+  c.fillStyle='#b9bfc3'; roundRect(c,-4,-16,8,30,3); c.fill();
+  // 铲头
+  const sg=c.createLinearGradient(-14,-46,20,-24);
+  sg.addColorStop(0,'#e6ebee'); sg.addColorStop(.5,'#b6bdc2'); sg.addColorStop(1,'#8f979c');
+  c.fillStyle=sg;
+  c.beginPath();
+  c.moveTo(-16,-24); c.lineTo(16,-24);
+  c.quadraticCurveTo(22,-38,10,-48);
+  c.lineTo(-10,-48); c.quadraticCurveTo(-22,-38,-16,-24);
+  c.closePath(); c.fill();
+  c.strokeStyle='rgba(80,90,95,.5)'; c.lineWidth=1.4; c.stroke();
+  c.fillStyle='rgba(255,255,255,.5)'; roundRect(c,-8,-44,5,16,2); c.fill();
+  c.restore();
+}
+
+function drawKnife(c,x,y,rot,scl){
+  c.save();
+  c.translate(x,y); c.rotate(rot||0); c.scale(scl||1,scl||1);
+  // 刀柄
+  c.fillStyle='#3b2a20'; roundRect(c,-4,8,20,62,8); c.fill();
+  c.fillStyle='rgba(255,255,255,.16)'; roundRect(c,0,16,5,46,2.5); c.fill();
+  // 刀身
+  const bg2=c.createLinearGradient(-30,-40,30,10);
+  bg2.addColorStop(0,'#ffffff'); bg2.addColorStop(.4,'#cfd6da'); bg2.addColorStop(.6,'#a9b2b8'); bg2.addColorStop(1,'#e2e8ec');
+  c.fillStyle=bg2;
+  c.beginPath();
+  c.moveTo(-18,6); c.lineTo(16,6);
+  c.quadraticCurveTo(18,-40,-2,-46);
+  c.quadraticCurveTo(-20,-42,-18,6);
+  c.closePath(); c.fill();
+  c.strokeStyle='rgba(90,100,108,.55)'; c.lineWidth=1.2; c.stroke();
+  // 刃口高光
+  c.strokeStyle='rgba(255,255,255,.9)'; c.lineWidth=2;
+  c.beginPath(); c.moveTo(-15,4); c.lineTo(13,4); c.stroke();
+  c.restore();
+}
+
+/* ========================================================================
+   手持 / 砧板 / 动作手
+   ======================================================================== */
+function overPan(x,y,pad){
+  const p=R.pan;
+  const dx=(x-(p.x+g.panX))/(p.rx*(pad||1.0));
+  const dy=(y-(p.y+g.panY))/(p.ry*(pad||1.0));
+  return dx*dx+dy*dy<1;
+}
+
+function drawPourStream(c,h){
+  const p=R.pan;
+  const sx=h.x+52, sy=h.y-26;
+  const tx=p.x+g.panX, ty=p.y+g.panY-6;
+  const kind=h.id;
+  c.save();
+  if(kind==='oil'){
+    const g1=c.createLinearGradient(sx,sy,tx,ty);
+    g1.addColorStop(0,'rgba(255,214,110,.95)');
+    g1.addColorStop(.6,'rgba(240,178,54,.85)');
+    g1.addColorStop(1,'rgba(226,160,40,.4)');
+    c.strokeStyle=g1; c.lineWidth=9; c.lineCap='round';
+    c.beginPath(); c.moveTo(sx,sy);
+    c.quadraticCurveTo((sx+tx)/2+rnd(-4,4),(sy+ty)/2,sx+(tx-sx)*.55,ty-30);
+    c.stroke();
+    c.strokeStyle='rgba(255,255,220,.6)'; c.lineWidth=2.5;
+    c.beginPath(); c.moveTo(sx,sy+2);
+    c.quadraticCurveTo((sx+tx)/2,(sy+ty)/2,sx+(tx-sx)*.55,ty-34); c.stroke();
+  }else{
+    const col=kind==='salt'?'rgba(255,255,255,.95)':'rgba(226,190,140,.95)';
+    c.fillStyle=col;
+    for(let i=0;i<7;i++){
+      const t=(g.t*3+i*.14)%1;
+      const px=lerp(sx,tx,t)+rnd(-5,5);
+      const py=lerp(sy,ty-10,t);
+      c.globalAlpha=.85*(1-t*.4);
+      c.beginPath(); c.arc(px,py,2.2,0,TAU); c.fill();
+    }
+    c.globalAlpha=1;
+  }
+  c.restore();
+}
+
+function drawHold(c){
+  const h=g.hold;
+  if(!h) return;
+  const over=overPan(h.x,h.y,1.05);
+  c.save();
+  if(over){
+    // 目标高亮
+    c.save();
+    c.strokeStyle='rgba(255,214,120,'+(0.4+Math.sin(g.t*7)*0.2)+')';
+    c.lineWidth=4; c.setLineDash([12,10]); c.lineDashOffset=-g.t*40;
+    ell(c,R.pan.x+g.panX,R.pan.y+g.panY,R.pan.rx*1.06,R.pan.ry*1.06,0); c.stroke();
+    c.restore();
+  }
+  if(h.pouring&&(h.id==='oil')) drawPourStream(c,h);
+  // 影子
+  c.fillStyle='rgba(30,16,8,.2)';
+  ell(c,h.x+10,h.y+46,26,8,0); c.fill();
+
+  if(h.id==='egg'){
+    drawEgg(c,h.x,h.y,h.rot,1.1,false);
+    if(h.knocks>0){
+      c.save(); c.translate(h.x,h.y); c.rotate(h.rot);
+      c.strokeStyle='rgba(110,80,52,.85)'; c.lineWidth=2.2;
+      c.beginPath();
+      c.moveTo(-9,-14); c.lineTo(-3,-6); c.lineTo(-8,0); c.lineTo(-2,6);
+      c.stroke();
+      if(h.knocks>1){
+        c.beginPath();
+        c.moveTo(8,-12); c.lineTo(4,-3); c.lineTo(10,3);
+        c.stroke();
+      }
+      c.restore();
+    }
+    drawHand(c,h.x+26,h.y+4,-.35,'grip',.92);
+  }else if(h.id==='tomato'){
+    if(h.cutPieces>0){
+      // 手抓番茄块
+      c.save(); c.translate(h.x,h.y); c.rotate(h.rot);
+      for(let i=0;i<h.cutPieces;i++){
+        const a=i*TAU/Math.max(1,h.cutPieces);
+        c.save(); c.translate(Math.cos(a)*11,Math.sin(a)*9); c.rotate(a);
+        c.fillStyle='#e0402d';
+        c.beginPath(); c.moveTo(-11,0); c.quadraticCurveTo(-4,-10,10,-6);
+        c.quadraticCurveTo(12,6,-4,8); c.closePath(); c.fill();
+        c.fillStyle='rgba(255,170,150,.4)'; ell(c,-2,-2,5,3,-.4); c.fill();
+        c.restore();
+      }
+      c.restore();
+      drawHand(c,h.x+24,h.y+6,-.3,'grip',.9);
+    }else{
+      drawTomatoWhole(c,h.x,h.y,h.rot,1.12,false);
+      drawHand(c,h.x+27,h.y+4,-.35,'grip',.92);
+    }
+  }else if(h.id==='scallion'){
+    drawScallion(c,h.x,h.y,h.rot,1.1);
+    drawHand(c,h.x+26,h.y+6,-.3,'grip',.9);
+  }else{
+    const tilt=h.pouring?0.95:0;
+    drawBottle(c,h.x,h.y,h.rot+tilt,1.12,h.id,h.capOpen);
+    // 手抓瓶身
+    drawHand(c,h.x+28-tilt*10,h.y+8,-.28,'grip',.95);
+    if(h.pouring&&(h.id==='salt'||h.id==='sugar')) drawPourStream(c,h);
+  }
+
+  // 提示文字
+  if(over){
+    let tip='';
+    if(h.id==='egg') tip=h.knocks>=2?'掰开！':'快速下滑 · 敲壳';
+    else if(h.id==='oil'||h.id==='salt'||h.id==='sugar'){
+      tip=h.capOpen?(h.id==='oil'?'倾斜倒油':'轻点撒料'):'先向上搓开盖';
+    }else if(h.id==='tomato') tip='拖到砧板上切';
+    else tip='拖到锅里';
+    c.fillStyle='rgba(20,12,8,.72)';
+    const tw=c.measureText?0:0;
+    c.font='600 24px '+FONT;
+    const w=c.measureText(tip).width+34;
+    roundRect(c,h.x-w/2,h.y-84,w,42,14); c.fill();
+    c.fillStyle='#ffe6b8'; c.textAlign='center'; c.textBaseline='middle';
+    c.fillText(tip,h.x,h.y-62);
+  }
+  c.restore();
+}
+
+function drawKnifeRest(c){
+  if(g.cutAnim) return;
+  drawKnife(c,R.tomatoHome.x+72,R.counterY-34,0.62,0.92);
+}
+
+function drawBoardTomato(c){
+  const b=g.boardTomato;
+  if(!b) return;
+  if(g.hold&&g.hold.id==='tomato'&&g.hold.fromBoard) return;
+  const p=R.tomatoHome;
+  if(b.state==='none') return;
+  if(b.state==='ready'){
+    drawTomatoWhole(c,p.x,p.y,0,1.1,true);
+    // 等待切的呼吸圈
+    c.strokeStyle='rgba(255,180,120,'+(0.25+Math.sin(g.t*3)*0.15)+')';
+    c.lineWidth=3; ell(c,p.x,p.y,38,38,0); c.stroke();
+  }else{
+    // 切好的块
+    for(let i=0;i<b.pieces;i++){
+      const a=(i*2.2)%TAU, rr2=8+((i*13)%34);
+      c.save();
+      c.translate(p.x+Math.cos(a)*rr2*1.5,p.y+Math.sin(a)*rr2*.8);
+      c.rotate(a*.7);
+      c.fillStyle='rgba(40,20,8,.22)'; ell(c,2,4,14,6,0); c.fill();
+      c.fillStyle='#dd3f2b';
+      c.beginPath(); c.moveTo(-13,0); c.quadraticCurveTo(-5,-12,12,-7);
+      c.quadraticCurveTo(14,7,-5,9); c.closePath(); c.fill();
+      c.fillStyle='rgba(255,180,160,.45)'; ell(c,-3,-2,6,3.5,-.4); c.fill();
+      c.restore();
+    }
+  }
+  // 切菜动画
+  if(g.cutAnim){
+    const a=g.cutAnim;
+    const pr=clamp(a.t/a.dur,0,1);
+    const ang=-1.15+Math.sin(pr*Math.PI)*2.0;
+    drawKnife(c,p.x+18,p.y-30,ang,1.05);
+    drawHand(c,p.x+58,p.y-38+Math.sin(pr*Math.PI)*10,-0.5,'grip',.9);
+    if(pr<0.5){
+      c.save();
+      c.strokeStyle='rgba(255,255,255,'+(0.5*(1-pr*2))+')';
+      c.lineWidth=3;
+      c.beginPath(); c.moveTo(p.x-10,p.y-2); c.lineTo(p.x+22,p.y+4); c.stroke();
+      c.restore();
+    }
+  }
+}
+
+function drawKitchenHands(c){
+  // 翻炒：手 + 铲
+  if(g.stirHold||g.stirAnim>0){
+    const p=R.pan;
+    const a=g.stirAngle;
+    const bx=p.x+g.panX+Math.cos(a)*44;
+    const by=p.y+g.panY+Math.sin(a)*18+10;
+    drawSpatula(c,bx,by,-0.38,.95);
+    const hx=bx+Math.sin(0.38)*70;
+    const hy=by+Math.cos(0.38)*70;
+    drawHand(c,hx-4,hy-4,-0.42,'grip',.92);
+  }
+  // 晃锅：手抓锅把
+  if(g.tossHold||Math.abs(g.panX)>1){
+    const hx=R.pan.x+g.panX-R.pan.rx-42;
+    const hy=R.pan.y+g.panY+8;
+    drawHand(c,hx,hy,-0.9+g.panRot,'shake',.95);
+  }
+}
+
+/* ========================================================================
+   猫
+   ======================================================================== */
+function drawCat(c){
+  const x=R.cat.x, y=R.cat.y;
+  const bob=Math.sin(g.t*1.6)*2;
+  c.save();
+  c.translate(x,y+bob);
+  // 身体
+  c.fillStyle='#26211f';
+  c.beginPath(); c.ellipse(0,18,42,44,0,0,TAU); c.fill();
+  // 头
+  c.beginPath(); c.ellipse(0,-24,38,32,0,0,TAU); c.fill();
+  // 耳朵
+  c.beginPath(); c.moveTo(-30,-46); c.lineTo(-16,-72); c.lineTo(-6,-48); c.closePath(); c.fill();
+  c.beginPath(); c.moveTo(30,-46); c.lineTo(16,-72); c.lineTo(6,-48); c.closePath(); c.fill();
+  // 眼睛
+  const blink=(Math.sin(g.t*0.9)>0.96)?0.12:1;
+  c.fillStyle='#ffe66b';
+  ell(c,-14,-26,8.5,9*blink,0); c.fill();
+  ell(c,14,-26,8.5,9*blink,0); c.fill();
+  c.fillStyle='#1a1614';
+  ell(c,-14,-26,2.6*blink,7*blink,0); c.fill();
+  ell(c,14,-26,2.6*blink,7*blink,0); c.fill();
+  // 嘴
+  c.fillStyle='#e8a2a2';
+  c.beginPath(); c.moveTo(0,-14); c.lineTo(-5,-9); c.lineTo(5,-9); c.closePath(); c.fill();
+  // 胡须
+  c.strokeStyle='rgba(255,255,255,.35)'; c.lineWidth=1.6;
+  for(let i=-1;i<=1;i+=2){
+    c.beginPath(); c.moveTo(i*16,-14); c.lineTo(i*44,-10); c.stroke();
+    c.beginPath(); c.moveTo(i*16,-10); c.lineTo(i*42,-2); c.stroke();
+  }
+  // 围裙
+  c.fillStyle='#c9563f';
+  c.beginPath();
+  c.moveTo(-30,4); c.lineTo(30,4); c.lineTo(24,58); c.lineTo(-24,58); c.closePath(); c.fill();
+  c.fillStyle='rgba(255,255,255,.2)';
+  c.fillRect(-24,20,48,4);
+  c.restore();
+
+  // 猫的台词（显示在提示条上方）
+  if(g.cat.text&&g.cat.t>0){
+    const alpha=clamp(g.cat.t,0,1);
+    c.save();
+    c.globalAlpha=alpha;
+    c.font='600 21px '+FONT;
+    const bw=430, bx=30, by=R.hint.y-64;
+    c.fillStyle='rgba(24,16,12,.86)';
+    roundRect(c,bx,by,bw,52,15); c.fill();
+    c.beginPath();
+    c.moveTo(bx+26,by+48); c.lineTo(bx+16,by+64); c.lineTo(bx+44,by+50); c.closePath(); c.fill();
+    c.fillStyle='#ffe9c4'; c.textAlign='left'; c.textBaseline='middle';
+    c.fillText(g.cat.text,bx+16,by+26,bw-30);
+    c.restore();
+  }
+}
+
+/* ========================================================================
+   HUD
+   ======================================================================== */
+function levelOf(xp){
+  const L=[
+    {n:'厨房新手',x:0},
+    {n:'家常厨子',x:120},
+    {n:'掌勺师傅',x:320},
+    {n:'灶台大厨',x:640},
+    {n:'锅气灶神',x:1100}
+  ];
+  let i=0;
+  for(let k=0;k<L.length;k++){ if(xp>=L[k].x) i=k; }
+  return {i:i,name:L[i].n,cur:L[i].x,next:L[i+1]?L[i+1].x:null};
+}
+
+function drawTopBar(c){
+  c.save();
+  // 顶栏渐变
+  const tg=c.createLinearGradient(0,0,0,132);
+  tg.addColorStop(0,'rgba(22,13,9,.82)');
+  tg.addColorStop(1,'rgba(22,13,9,0)');
+  c.fillStyle=tg; c.fillRect(0,0,W,132);
+
+  // 关卡
+  c.fillStyle='rgba(255,255,255,.14)';
+  roundRect(c,30,26,150,36,18); c.fill();
+  c.fillStyle='#ffd98a'; c.font='700 20px '+FONT; c.textAlign='left'; c.textBaseline='middle';
+  c.fillText('第 1 关',46,45);
+  c.fillStyle='#fff3dd'; c.font='600 22px '+FONT;
+  c.fillText('番茄炒蛋',196,45);
+
+  // 锅气条
+  const lv=levelOf(SAVE.xp);
+  const bx=30,by=78,bw=340,bh=14;
+  c.fillStyle='rgba(0,0,0,.4)'; roundRect(c,bx,by,bw,bh,7); c.fill();
+  const prog=lv.next?clamp((SAVE.xp-lv.cur)/(lv.next-lv.cur),0,1):1;
+  const bg3=c.createLinearGradient(bx,0,bx+bw,0);
+  bg3.addColorStop(0,'#ff8a3d'); bg3.addColorStop(1,'#ffd166');
+  c.fillStyle=bg3; roundRect(c,bx+1,by+1,Math.max(6,(bw-2)*prog),bh-2,6); c.fill();
+  c.fillStyle='rgba(255,255,255,.25)'; roundRect(c,bx+1,by+1,Math.max(6,(bw-2)*prog),5,3); c.fill();
+  c.fillStyle='#ffe9c0'; c.font='600 18px '+FONT;
+  c.fillText('锅气 '+lv.name+(lv.next?('  '+(SAVE.xp-lv.cur)+'/'+(lv.next-lv.cur)):''),bx,by+34);
+
+  // 连做
+  if(SAVE.streak>0){
+    c.textAlign='right';
+    c.fillStyle='rgba(255,255,255,.14)';
+    roundRect(c,430,26,116,36,18); c.fill();
+    c.fillStyle='#ffb27a'; c.font='700 20px '+FONT;
+    c.fillText('连做 '+SAVE.streak,528,45);
+  }
+  c.restore();
+}
+
+function drawHeatGauge(c){
+  const x=52, y0=R.stoveTop+18, y1=R.counterY-32;
+  const h=y1-y0;
+  c.save();
+  c.fillStyle='rgba(0,0,0,.35)'; roundRect(c,x-13,y0-8,26,h+16,13); c.fill();
+  const hv=clamp(g.heat,0,1);
+  const hg2=c.createLinearGradient(0,y1,0,y0);
+  hg2.addColorStop(0,'#ffb24d'); hg2.addColorStop(.55,'#ff6a2a'); hg2.addColorStop(1,'#ff2d20');
+  c.fillStyle=hg2;
+  const fh=h*hv;
+  roundRect(c,x-8,y1-fh,16,fh,8); c.fill();
+  c.strokeStyle='rgba(255,255,255,.25)'; c.lineWidth=1.6;
+  roundRect(c,x-8,y0,16,h,8); c.stroke();
+  // 刻度
+  c.strokeStyle='rgba(255,255,255,.35)'; c.lineWidth=1.4;
+  for(let i=0;i<=4;i++){
+    const yy=y1-h*i/4;
+    c.beginPath(); c.moveTo(x+13,yy); c.lineTo(x+20,yy); c.stroke();
+  }
+  c.fillStyle='rgba(255,255,255,.8)'; c.font='600 15px '+FONT; c.textAlign='center';
+  c.save(); c.translate(x,y0-24); c.fillText('火候',0,0); c.restore();
+  c.restore();
+}
+
+function drawCombo(c){
+  if(g.combo<2) return;
+  const a=clamp(g.comboT||0,0,1);
+  c.save();
+  c.globalAlpha=a;
+  c.font='800 34px '+KAI; c.textAlign='center';
+  c.fillStyle='rgba(255,214,120,.95)';
+  c.fillText('x'+g.combo,W/2,168);
+  c.font='600 18px '+FONT;
+  c.fillStyle='rgba(255,235,200,.8)';
+  c.fillText('手气不错',W/2,194);
+  c.restore();
+}
+
+function drawTipToast(c){
+  const tp=g.tip;
+  if(!tp||tp.t<=0) return;
+  const a=clamp(Math.min((3.4-tp.t)/0.22,tp.t/0.4),0,1);
+  const yy=128;
+  c.save();
+  c.globalAlpha=a;
+  c.font='600 21px '+FONT; c.textAlign='left'; c.textBaseline='middle';
+  const tw=c.measureText(tp.text).width;
+  const bw=Math.min(520,tw+72);
+  c.fillStyle='rgba(38,24,16,.9)';
+  roundRect(c,(W-bw)/2,yy,bw,56,16); c.fill();
+  c.strokeStyle='rgba(255,196,110,.5)'; c.lineWidth=2;
+  roundRect(c,(W-bw)/2,yy,bw,56,16); c.stroke();
+  c.fillStyle='#ffcf7a';
+  ell(c,(W-bw)/2+30,yy+28,13,13,0); c.fill();
+  c.fillStyle='#3a2412'; c.font='700 17px '+FONT; c.textAlign='center';
+  c.fillText('贴',(W-bw)/2+30,yy+29);
+  c.fillStyle='#ffeccc'; c.font='600 21px '+FONT; c.textAlign='left';
+  c.fillText(tp.text,(W-bw)/2+52,yy+29,bw-70);
+  c.restore();
+}
+
+/* ========================================================================
+   提示（ghost hand + 箭头）
+   ======================================================================== */
+function drawGhost(c,tx,ty,mode,label){
+  const t=g.t;
+  const pulse=(Math.sin(t*4)+1)/2;
+  c.save();
+  c.globalAlpha=.55+pulse*.3;
+  c.strokeStyle='#ffd98a'; c.lineWidth=3.4;
+  c.beginPath(); c.arc(tx,ty,34+pulse*12,0,TAU); c.stroke();
+
+  if(mode==='up'){
+    const oy=-46-pulse*14;
+    c.strokeStyle='#ffe9b0'; c.lineWidth=6; c.lineCap='round';
+    c.beginPath(); c.moveTo(tx,ty+oy+30); c.lineTo(tx,ty+oy); c.stroke();
+    c.beginPath(); c.moveTo(tx-12,ty+oy+14); c.lineTo(tx,ty+oy); c.lineTo(tx+12,ty+oy+14); c.stroke();
+  }else if(mode==='circle'){
+    c.strokeStyle='#ffe9b0'; c.lineWidth=5;
+    c.beginPath(); c.arc(tx,ty,52,-1.1,1.9); c.stroke();
+    const a=1.9;
+    c.beginPath();
+    c.moveTo(tx+Math.cos(a-0.25)*52,ty+Math.sin(a-0.25)*52);
+    c.lineTo(tx+Math.cos(a)*60,ty+Math.sin(a)*60);
+    c.lineTo(tx+Math.cos(a+0.25)*52,ty+Math.sin(a+0.25)*52);
+    c.stroke();
+  }else if(mode==='swipe'){
+    const o=(t*2%1);
+    c.strokeStyle='#ffe9b0'; c.lineWidth=5; c.lineCap='round';
+    c.beginPath(); c.moveTo(tx-44,ty-40+o*70); c.lineTo(tx+40,ty-30+o*70); c.stroke();
+    c.beginPath();
+    c.moveTo(tx+40,ty-30+o*70); c.lineTo(tx+24,ty-38+o*70); c.moveTo(tx+40,ty-30+o*70); c.lineTo(tx+26,ty-20+o*70);
+    c.stroke();
+  }else if(mode==='tap'){
+    const s=1+Math.sin(t*6)*.2;
+    c.strokeStyle='#ffe9b0'; c.lineWidth=4;
+    c.beginPath(); c.arc(tx,ty-46,16*s,0,TAU); c.stroke();
+    c.fillStyle='rgba(255,233,176,.8)';
+    c.beginPath(); c.arc(tx,ty-46,6*s,0,TAU); c.fill();
+  }else if(mode==='shrug'){
+    c.strokeStyle='#ffe9b0'; c.lineWidth=5;
+    c.beginPath(); c.moveTo(tx-40,ty); c.lineTo(tx+40,ty); c.stroke();
+    c.beginPath(); c.moveTo(tx-40,ty-12); c.lineTo(tx-40,ty+12); c.moveTo(tx+40,ty-12); c.lineTo(tx+40,ty+12); c.stroke();
+  }
+  c.restore();
+}
+
+function drawHintBar(c){
+  const h=R.hint;
+  const txt=g.hintText||'';
+  const a=0.92;
+  c.save();
+  c.globalAlpha=a;
+  c.fillStyle='rgba(26,17,12,.82)';
+  roundRect(c,h.x-h.w/2,h.y,h.w,h.h,22); c.fill();
+  c.strokeStyle='rgba(255,190,110,.35)'; c.lineWidth=2;
+  roundRect(c,h.x-h.w/2,h.y,h.w,h.h,22); c.stroke();
+  // 呼吸灯
+  const pp=(Math.sin(g.t*3.4)+1)/2;
+  c.fillStyle='rgba(255,180,90,'+(0.25+pp*0.5)+')';
+  ell(c,h.x-h.w/2+30,h.y+h.h/2,10+pp*3,10+pp*3,0); c.fill();
+  c.fillStyle='#ffe6bd'; c.font='600 24px '+FONT; c.textAlign='left'; c.textBaseline='middle';
+  c.fillText(txt,h.x-h.w/2+54,h.y+h.h/2+1,h.w-72);
+  c.restore();
+}
+
+function drawActionButton(c){
+  const b=R.btn;
+  const ready=g.canServe;
+  const pulse=ready?(Math.sin(g.t*4)+1)/2:0;
+  c.save();
+  // 外圈
+  if(ready){
+    c.fillStyle='rgba(255,170,60,'+(0.10+pulse*0.12)+')';
+    ell(c,b.x,b.y,b.r+18+pulse*8,b.r+18+pulse*8,0); c.fill();
+  }
+  const bg1=c.createRadialGradient(b.x-20,b.y-26,8,b.x,b.y,b.r);
+  if(ready){ bg1.addColorStop(0,'#ffcf6a'); bg1.addColorStop(1,'#e2661f'); }
+  else{ bg1.addColorStop(0,'#5a4a3e'); bg1.addColorStop(1,'#33261d'); }
+  c.fillStyle=bg1; ell(c,b.x,b.y,b.r,b.r,0); c.fill();
+  c.strokeStyle=ready?'rgba(255,240,200,.85)':'rgba(255,255,255,.14)';
+  c.lineWidth=3.5; ell(c,b.x,b.y,b.r-2,b.r-2,0); c.stroke();
+  // 锅铲图标
+  c.save(); c.translate(b.x,b.y-10); c.rotate(-.5);
+  c.fillStyle=ready?'rgba(60,30,10,.6)':'rgba(255,255,255,.16)';
+  roundRect(c,-5,2,10,40,4); c.fill();
+  ell(c,0,-14,16,12,0); c.fill();
+  c.restore();
+  c.fillStyle=ready?'#3a1c08':'rgba(255,255,255,.28)';
+  c.font='700 26px '+FONT; c.textAlign='center'; c.textBaseline='middle';
+  c.fillText('出锅',b.x,b.y+34);
+  c.restore();
+}
+
+/* ========================================================================
+   FX
+   ======================================================================== */
+function drawParts(c){
+  for(let i=0;i<FX.parts.length;i++){
+    const p=FX.parts[i];
+    const a=1-p.life/p.max;
+    c.save();
+    c.globalAlpha=clamp(a*1.2,0,1);
+    c.translate(p.x,p.y); c.rotate(p.rot);
+    if(p.type==='line'){
+      c.strokeStyle=p.color; c.lineWidth=p.size;
+      c.beginPath(); c.moveTo(0,0); c.lineTo(0,p.len||10); c.stroke();
+    }else if(p.type==='ring'){
+      c.strokeStyle=p.color; c.lineWidth=p.size;
+      c.beginPath(); c.arc(0,0,p.r0,0,TAU); c.stroke();
+    }else{
+      c.fillStyle=p.color;
+      ell(c,0,0,p.size,p.size*(p.squash||1),0); c.fill();
+    }
+    c.restore();
+  }
+}
+function drawWords(c){
+  for(let i=0;i<FX.words.length;i++){
+    const w=FX.words[i];
+    const p=w.life/w.max;
+    const a=p<0.15?p/0.15:1-Math.pow((p-0.15)/0.85,2);
+    const sc=w.scale*(1+Math.sin(Math.min(1,p*2.4)*Math.PI)*0.22);
+    c.save();
+    c.globalAlpha=clamp(a,0,1);
+    c.translate(w.x,w.y+ (w.vy*p));
+    c.rotate(w.rot);
+    c.scale(sc,sc);
+    c.font='800 '+(w.size)+'px '+(w.kai?KAI:FONT);
+    c.textAlign='center'; c.textBaseline='middle';
+    c.lineWidth=7; c.strokeStyle='rgba(40,20,8,.55)';
+    c.strokeText(w.text,0,0);
+    c.fillStyle=w.color;
+    c.fillText(w.text,0,0);
+    c.restore();
+  }
+}
+function drawSteam(c){
+  for(let i=0;i<FX.steam.length;i++){
+    const s=FX.steam[i];
+    const p=s.life/s.max;
+    c.save();
+    c.globalAlpha=(1-p)*0.3;
+    c.fillStyle='#fff6e6';
+    ell(c,R.pan.x+g.panX+s.x,R.pan.y+g.panY+s.y,s.r*(1+p*1.7),s.r*(1+p*1.7),0);
+    c.fill();
+    c.restore();
+  }
+}
+function drawFlash(c){
+  if(g.flash>0.01){
+    c.fillStyle='rgba(255,240,210,'+g.flash+')';
+    c.fillRect(0,0,W,H);
+  }
+}
+
+/* ========================================================================
+   结算卡 / 盲盒 / 图鉴
+   ======================================================================== */
+const REWARDS=[
+  {id:'wok',n:'老铁锅',d:'锅气+8%，翻炒更顺手',r:2,ch:'锅'},
+  {id:'spat',n:'木柄锅铲',d:'轻一点就翻得动',r:1,ch:'铲'},
+  {id:'oil',n:'小磨香油',d:'出锅前淋一圈，香气+10',r:2,ch:'油'},
+  {id:'salt',n:'海盐罐',d:'撒盐更均匀',r:1,ch:'盐'},
+  {id:'hat',n:'高帽厨师帽',d:'看起来就很会做菜',r:3,ch:'帽'},
+  {id:'apron',n:'格子围裙',d:'溅到油也不心疼',r:1,ch:'裙'},
+  {id:'cat',n:'偷吃猫',d:'它会帮你试咸淡（可能）',r:3,ch:'猫'},
+  {id:'ticket',n:'夜宵券',d:'凌晨两点的免死金牌',r:2,ch:'券'},
+  {id:'recipe',n:'外婆的秘方',d:'番茄要炒出沙再下蛋',r:3,ch:'方'},
+  {id:'seed',n:'番茄种子',d:'阳台种一颗，明年省两块',r:1,ch:'籽'},
+  {id:'card',n:'「锅气侧漏」称号',d:'结算页会发光',r:4,ch:'气'},
+  {id:'gold',n:'金锅铲',d:'据说只有 3% 的人抽到',r:4,ch:'金'}
+];
+const RNAME=['','普通','稀有','史诗','传说'];
+const RCOL=['#9aa0a6','#9aa0a6','#4a9fe0','#a06ce0','#f2a72c'];
+
+function rrect(c,x,y,w,h,r){ roundRect(c,x,y,w,h,r); }
+
+function drawResult(c){
+  const res=g.result;
+  if(!res) return;
+  c.save();
+  c.fillStyle='rgba(10,6,4,.62)';
+  c.fillRect(0,0,W,H);
+
+  const cx=W/2, cy=R.card.y;
+  const cw=R.card.w, chh=R.card.h;
+  const x0=cx-cw/2, y0=cy-chh/2;
+  const s=chh/880;
+
+  // 卡片
+  c.save();
+  c.translate(cx,cy); c.scale(s,s);
+  const hw=cw/2, hh=440;
+
+  c.fillStyle='rgba(0,0,0,.45)';
+  roundRect(c,-hw+8,-hh+14,cw,880,36); c.fill();
+  const cd=c.createLinearGradient(0,-hh,0,hh);
+  cd.addColorStop(0,'#fffaf0'); cd.addColorStop(.55,'#fdf1dc'); cd.addColorStop(1,'#f6e3c6');
+  c.fillStyle=cd; roundRect(c,-hw,-hh,cw,880,36); c.fill();
+  c.strokeStyle='rgba(190,140,90,.5)'; c.lineWidth=3;
+  roundRect(c,-hw,-hh,cw,880,36); c.stroke();
+  // 顶部丝带
+  c.fillStyle='#d9552a';
+  roundRect(c,-hw,-hh,cw,86,36); c.fill();
+  c.fillStyle='#d9552a'; c.fillRect(-hw,-hh+50,cw,38);
+  c.fillStyle='#ffe9c9'; c.font='700 26px '+FONT; c.textAlign='center'; c.textBaseline='middle';
+  c.fillText('第 1 关 · 番茄炒蛋',0,-hh+54);
+  c.font='600 16px '+FONT; c.fillStyle='rgba(255,235,210,.7)';
+  c.fillText('DOUYIN  MINI  STATION',0,-hh+28);
+
+  // 标题
+  c.textAlign='left';
+  c.fillStyle='#452a17'; c.font='800 44px '+KAI;
+  c.fillText('出锅！',-hw+40,-hh+146);
+
+  // 评级印章
+  const gcol=res.score>=90?'#e23b2e':res.score>=75?'#e08b1e':res.score>=60?'#3f8f5a':'#7a6a5e';
+  c.save();
+  c.translate(hw-92,-hh+132);
+  c.rotate(-0.18);
+  c.strokeStyle=gcol; c.lineWidth=6;
+  c.beginPath(); c.arc(0,0,54,0,TAU); c.stroke();
+  c.strokeStyle=gcol; c.lineWidth=2.5;
+  c.beginPath(); c.arc(0,0,45,0,TAU); c.stroke();
+  c.fillStyle=gcol; c.textAlign='center'; c.textBaseline='middle';
+  c.font='800 44px '+KAI;
+  c.fillText(res.grade,0,2);
+  c.restore();
+
+  // 分数
+  c.textAlign='left';
+  c.fillStyle='#8a6a4c'; c.font='600 18px '+FONT;
+  c.fillText('本 次 得 分',-hw+42,-hh+184);
+  c.fillStyle='#c2451f'; c.font='800 58px '+KAI;
+  const sw=c.measureText(String(res.score)).width;
+  c.fillText(String(res.score),-hw+42,-hh+238);
+  c.fillStyle='#8a6a4c'; c.font='600 20px '+FONT;
+  c.fillText('/100',-hw+42+sw+16,-hh+236);
+
+  // 分项
+  const dims=res.dims;
+  let dy=-168;
+  for(let i=0;i<dims.length;i++){
+    const d=dims[i];
+    c.fillStyle='#6d4a2e'; c.font='600 21px '+FONT; c.textAlign='left';
+    c.fillText(d.n,-hw+42,dy);
+    const bx=-hw+130, bw=270, bh=13;
+    c.fillStyle='rgba(150,110,70,.22)';
+    roundRect(c,bx,dy-9,bw,bh,6.5); c.fill();
+    const v=clamp(d.v/100,0,1);
+    const gg=c.createLinearGradient(bx,0,bx+bw,0);
+    gg.addColorStop(0, v>=.8?'#58b06a':v>=.5?'#e8a83c':'#c85a3c');
+    gg.addColorStop(1, v>=.8?'#8fd07c':v>=.5?'#f5ca6a':'#e08060');
+    c.fillStyle=gg; roundRect(c,bx,dy-9,Math.max(8,bw*v),bh,6.5); c.fill();
+    c.fillStyle='#7a5a3c'; c.font='700 19px '+FONT; c.textAlign='right';
+    c.fillText(Math.round(d.v),hw-46,dy);
+    dy+=46;
+  }
+
+  // 猫评
+  c.fillStyle='rgba(214,168,110,.22)';
+  roundRect(c,-hw+34,42,cw-68,84,18); c.fill();
+  c.fillStyle='#8a5c30'; c.font='600 19px '+FONT; c.textAlign='left';
+  c.fillText('猫 说：',-hw+52,68);
+  c.fillStyle='#4a3020'; c.font='600 20px '+FONT;
+  c.fillText(res.comment,-hw+52,100,cw-120);
+
+  // 盲盒按钮
+  const by=146;
+  const ready=!res.boxOpened;
+  const bx2=0;
+  c.save();
+  const pl=(Math.sin(g.t*3.2)+1)/2;
+  if(ready) {
+    c.fillStyle='rgba(240,150,60,'+(0.16+pl*0.12)+')';
+    roundRect(c,bx2-168,by-8,336,84,24); c.fill();
+  }
+  const bgd=c.createLinearGradient(-160,by,160,by+72);
+  if(ready){ bgd.addColorStop(0,'#f6a13c'); bgd.addColorStop(1,'#d2542a'); }
+  else{ bgd.addColorStop(0,'#b3a596'); bgd.addColorStop(1,'#8d8074'); }
+  c.fillStyle=bgd; roundRect(c,bx2-160,by,320,72,22); c.fill();
+  c.strokeStyle='rgba(255,245,220,.7)'; c.lineWidth=2.5;
+  roundRect(c,bx2-160,by,320,72,22); c.stroke();
+  c.fillStyle='#fff6e0'; c.font='800 30px '+KAI; c.textAlign='center'; c.textBaseline='middle';
+  c.fillText(ready?'拆 盲 盒':'盲盒已拆',bx2,by+34);
+  if(ready){
+    c.fillStyle='rgba(255,246,224,.75)'; c.font='600 15px '+FONT;
+    c.fillText('里面有东西在动…',bx2,by+60);
+  }
+  c.restore();
+
+  // 进度
+  const lv=levelOf(SAVE.xp);
+  const px=-hw+42, py=242, pw=cw-84;
+  c.fillStyle='#8a6a4c'; c.font='600 18px '+FONT; c.textAlign='left'; c.textBaseline='middle';
+  c.fillText('锅气 '+lv.name+(lv.next?('  '+(SAVE.xp-lv.cur)+'/'+(lv.next-lv.cur)):'  MAX'),px,py);
+  c.fillStyle='rgba(150,110,70,.22)';
+  roundRect(c,px,py+12,pw,13,6.5); c.fill();
+  const lp=lv.next?clamp((SAVE.xp-lv.cur)/(lv.next-lv.cur),0,1):1;
+  const lg2=c.createLinearGradient(px,0,px+pw,0);
+  lg2.addColorStop(0,'#ff9a3d'); lg2.addColorStop(1,'#ffd166');
+  c.fillStyle=lg2; roundRect(c,px,py+12,Math.max(8,pw*lp),13,6.5); c.fill();
+
+  // 下一关
+  const need=Math.max(0,3-SAVE.plays);
+  const nxText= need>0? ('再连做 '+need+' 次 解锁「夜市大排档」') : '已解锁「夜市大排档」（敬请期待）';
+  c.fillStyle= need>0?'#8a6a4c':'#c2451f';
+  c.font='600 18px '+FONT; c.textAlign='left';
+  c.fillText(nxText,px,296);
+  for(let i=0;i<3;i++){
+    c.fillStyle=(i<(SAVE.plays%3)||SAVE.plays>=3)? '#e0873a':'rgba(160,120,80,.3)';
+    ell(c,px+pw-22-i*26,294,8,8,0); c.fill();
+  }
+
+  // 底部按钮
+  const bbY=320;
+  const btn=(x,w,txt,primary)=>{
+    const gbx=c.createLinearGradient(x-w/2,0,x+w/2,0);
+    if(primary){ gbx.addColorStop(0,'#d9552a'); gbx.addColorStop(1,'#b23c1c'); }
+    else{ gbx.addColorStop(0,'#e6d3b6'); gbx.addColorStop(1,'#d3bd9c'); }
+    c.fillStyle=gbx; roundRect(c,x-w/2,bbY,w,64,20); c.fill();
+    c.fillStyle=primary?'#fff3e0':'#5a4028';
+    c.font='700 24px '+FONT; c.textAlign='center'; c.textBaseline='middle';
+    c.fillText(txt,x,bbY+33);
+  };
+  btn(-142,220,'再来一份',true);
+  btn(142,220,'图 鉴',false);
+
+  c.restore();
+  c.restore();
+
+  if(!res.hit) res.hit={};
+  res.hit.box={x:cx-160*s,y:cy+by*s,w:320*s,h:72*s};
+  res.hit.again={x:cx-252*s,y:cy+bbY*s,w:220*s,h:64*s};
+  res.hit.book={x:cx+32*s,y:cy+bbY*s,w:220*s,h:64*s};
+}
+
+function drawGacha(c){
+  const ga=g.gacha;
+  if(!ga) return;
+  c.save();
+  c.fillStyle='rgba(8,4,2,.78)';
+  c.fillRect(0,0,W,H);
+  const cx=W/2, cy=H*0.46;
+
+  if(ga.phase==='shake'||ga.phase==='in'){
+    const p=clamp(ga.t/ (ga.phase==='in'?0.25:1.15),0,1);
+    const shk=ga.phase==='shake'? (6+p*10) : 0;
+    c.save();
+    c.translate(cx+Math.sin(ga.t*46)*shk,cy+Math.cos(ga.t*38)*shk*.6);
+    // 箱子
+    c.fillStyle='#c2452a'; roundRect(c,-110,-70,220,150,18); c.fill();
+    c.fillStyle='#a8381f'; roundRect(c,-110,-70,220,36,18); c.fill();
+    c.fillStyle='#f2c14e'; c.fillRect(-18,-70,36,150);
+    c.fillStyle='#f2c14e'; c.fillRect(-110,0,220,18);
+    c.fillStyle='#8d2c16'; roundRect(c,-110,-70,220,150,18); c.stroke();
+    c.fillStyle='rgba(255,255,255,.2)'; roundRect(c,-96,-58,60,26,8); c.fill();
+    c.restore();
+    if(ga.phase==='shake'){
+      c.fillStyle='#ffe6b8'; c.font='600 24px '+FONT; c.textAlign='center';
+      c.fillText('里面好像有东西…',cx,cy+150);
+    }
+  }else if(ga.phase==='burst'){
+    const p=clamp(ga.t/0.45,0,1);
+    c.save();
+    c.translate(cx,cy);
+    for(let i=0;i<16;i++){
+      const a=i*TAU/16+ga.t;
+      c.fillStyle='rgba(255,220,130,'+(1-p)+')';
+      c.save(); c.rotate(a);
+      c.fillRect(0,-6,240*p,12);
+      c.restore();
+    }
+    c.fillStyle='rgba(255,255,240,'+(1-p)*0.8+')';
+    ell(c,0,0,180*p,180*p,0); c.fill();
+    c.restore();
+  }else{
+    const rw=ga.rw;
+    const col=RCOL[rw.r];
+    const ap=clamp(ga.t/0.35,0,1);
+    c.save();
+    c.globalAlpha=ap;
+    c.translate(cx,cy-30);
+    const sc=0.86+0.14*easeOut(ap);
+    c.scale(sc,sc);
+    // 光
+    const rg=c.createRadialGradient(0,0,20,0,0,300);
+    rg.addColorStop(0,col+'cc'); rg.addColorStop(1,'rgba(0,0,0,0)');
+    c.fillStyle=rg; ell(c,0,0,300,300,0); c.fill();
+    // 卡
+    const cd=c.createLinearGradient(0,-190,0,190);
+    cd.addColorStop(0,'#fffdf6'); cd.addColorStop(1,'#f0e0c4');
+    c.fillStyle=cd; roundRect(c,-160,-190,320,380,26); c.fill();
+    c.strokeStyle=col; c.lineWidth=6; roundRect(c,-160,-190,320,380,26); c.stroke();
+    // 徽章
+    c.fillStyle=col;
+    ell(c,0,-92,66,66,0); c.fill();
+    c.fillStyle='rgba(255,255,255,.3)'; ell(c,-14,-104,26,20,-.4); c.fill();
+    c.fillStyle='#3a2a1a'; c.font='800 56px '+KAI; c.textAlign='center'; c.textBaseline='middle';
+    c.fillText(rw.ch,0,-90);
+    // 稀有度
+    c.fillStyle=col; c.font='700 20px '+FONT;
+    c.fillText(RNAME[rw.r],0,-14);
+    // 名称
+    c.fillStyle='#3a2412'; c.font='800 36px '+KAI;
+    c.fillText(rw.n,0,32);
+    // 描述
+    c.fillStyle='#7a5a3c'; c.font='600 19px '+FONT;
+    c.fillText(rw.d,0,78,280);
+    // 新
+    if(ga.isNew){
+      c.fillStyle='#e23b2e';
+      roundRect(c,86,-176,68,30,15); c.fill();
+      c.fillStyle='#fff'; c.font='700 16px '+FONT;
+      c.fillText('NEW',120,-160);
+    }else{
+      c.fillStyle='rgba(120,90,60,.18)';
+      roundRect(c,-70,110,140,34,17); c.fill();
+      c.fillStyle='#8a6a4c'; c.font='600 17px '+FONT;
+      c.fillText('重复 +15 碎片',0,127);
+    }
+    c.restore();
+
+    c.fillStyle='rgba(255,235,200,.7)'; c.font='600 20px '+FONT; c.textAlign='center';
+    if(ga.t>0.9) c.fillText('点击任意处收起',cx,cy+248);
+  }
+  c.restore();
+}
+
+function drawBook(c){
+  if(!g.book) return;
+  c.save();
+  c.fillStyle='rgba(8,4,2,.8)'; c.fillRect(0,0,W,H);
+  const cw=596, chh=Math.min(880,H*0.8), y0=H/2-chh/2, x0=W/2-cw/2;
+  c.fillStyle='#fff8ec'; roundRect(c,x0,y0,cw,chh,30); c.fill();
+  c.strokeStyle='rgba(190,140,90,.5)'; c.lineWidth=3; roundRect(c,x0,y0,cw,chh,30); c.stroke();
+  c.fillStyle='#d9552a'; roundRect(c,x0,y0,cw,80,30); c.fill();
+  c.fillStyle='#d9552a'; c.fillRect(x0,y0+46,cw,34);
+  c.fillStyle='#ffe9c9'; c.font='800 30px '+KAI; c.textAlign='center'; c.textBaseline='middle';
+  c.fillText('厨 具 图 鉴',W/2,y0+42);
+  const cols=3, cellw=160, cellh=150;
+  const ox=W/2-cols*cellw/2, oy=y0+110;
+  for(let i=0;i<REWARDS.length;i++){
+    const rw=REWARDS[i];
+    const cx2=ox+(i%cols)*cellw+cellw/2;
+    const cy2=oy+Math.floor(i/cols)*cellh;
+    const owned=!!SAVE.items[rw.id];
+    c.fillStyle=owned? (RCOL[rw.r]+'22'):'rgba(140,110,80,.10)';
+    roundRect(c,cx2-66,cy2,132,126,18); c.fill();
+    c.strokeStyle=owned?RCOL[rw.r]:'rgba(140,110,80,.25)';
+    c.lineWidth=2; roundRect(c,cx2-66,cy2,132,126,18); c.stroke();
+    c.fillStyle=owned?RCOL[rw.r]:'rgba(120,95,70,.35)';
+    ell(c,cx2,cy2+44,34,34,0); c.fill();
+    c.fillStyle=owned?'#fff8ec':'rgba(255,255,255,.4)';
+    c.font='800 30px '+KAI; c.textAlign='center'; c.textBaseline='middle';
+    c.fillText(owned?rw.ch:'?',cx2,cy2+46);
+    c.fillStyle=owned?'#5a4028':'rgba(120,95,70,.45)';
+    c.font='600 17px '+FONT;
+    c.fillText(owned?rw.n:'未获得',cx2,cy2+96);
+  }
+  const owned=Object.keys(SAVE.items).length;
+  c.fillStyle='#8a6a4c'; c.font='600 19px '+FONT;
+  c.fillText('已收集 '+owned+' / '+REWARDS.length+'　碎片 '+SAVE.shards,W/2,y0+chh-92);
+  c.fillStyle='#c2451f'; c.font='700 22px '+FONT;
+  c.fillText('点击空白处关闭',W/2,y0+chh-46);
+  c.restore();
+}
+
+/* ========================================================================
+   运行时补全状态
+   ======================================================================== */
+Object.assign(g,{
+  capOpen:{oil:false,salt:false,sugar:false},
+  ret:[], hintText:'', hintTarget:null,
+  tip:null, comboT:0, heatSum:0, heatN:0,
+  serveAnim:null, cutAnim:null, stirAnim:0,
+  canServe:false, book:false,
+  eggSplit:0, powderT:0, stirTick:0, muT:0
+});
+
+function toastTip(t){ g.tip={text:t,t:3.4}; }
+function say(t){ g.cat.text=t; g.cat.t=3.2; }
+function bumpCombo(){ g.combo++; g.comboT=1.6; if(g.combo===3) say('猫：手速可以啊'); }
+
+const STEP_INFO={
+  ignite:{hint:'先点火：点一下灶台开关',mode:'tap',target:()=>R.knob,tip:'热锅凉油，锅烧热了油才不粘'},
+  oil:{hint:'拿油瓶，向上搓开盖，拖到锅上倒油',mode:'up',target:()=>({x:R.items[2].x,y:R.items[2].y-30}),tip:'油面起细纹，就是七成热'},
+  eggs:{hint:'拿鸡蛋，在锅上快速下滑两下敲壳',mode:'tap',target:()=>({x:R.items[0].x,y:R.items[0].y-34}),tip:'蛋液里加一小勺清水，炒出来更嫩'},
+  chop:{hint:'番茄放砧板上，来回挥刀切三下',mode:'swipe',target:()=>({x:R.tomatoHome.x,y:R.tomatoHome.y}),tip:'番茄先炒出沙，再下蛋，味道才进得去'},
+  addTomato:{hint:'抓起番茄块，拖进锅里',mode:'up',target:()=>({x:R.tomatoHome.x,y:R.tomatoHome.y}),tip:'番茄下锅会滋啦一声，那是水汽在跑'},
+  stir:{hint:'在锅里画圈翻炒，再左右晃晃锅',mode:'circle',target:()=>({x:R.pan.x,y:R.pan.y}),tip:'别急着翻，等蛋液定型再炒散'},
+  season:{hint:'盐罐拧开盖，拖到锅上抖三下',mode:'up',target:()=>({x:R.items[3].x,y:R.items[3].y-30}),tip:'先盐后糖，糖只取一小撮提鲜'},
+  serve:{hint:'装盘！点右下角「出锅」',mode:'tap',target:()=>({x:R.btn.x,y:R.btn.y}),tip:'关火后再翻两下，余温收汁'}
+};
+
+function currentStep(){
+  if(g.flame<0.15) return 'ignite';
+  if(g.oilPool<0.18) return 'oil';
+  if(g.eggsInPan<2) return 'eggs';
+  if(g.tomatoInPan<1){
+    if(!(g.boardTomato&&g.boardTomato.state==='cut')) return 'chop';
+    return 'addTomato';
+  }
+  if(g.stir<3) return 'stir';
+  if(g.salt<3) return 'season';
+  return 'serve';
+}
+
+/* ========================================================================
+   物品 / 返回动画
+   ======================================================================== */
+function pickUp(id,fromX,fromY,extra){
+  g.hold=Object.assign({
+    id:id,x:fromX,y:fromY,rot:0,capOpen:!!g.capOpen[id],
+    knocks:id==='egg'?(g.eggKnocks||0):0,cutPieces:0,pouring:false,t:0,
+    shakeT:0,lastKnock:-9,overPan:false
+  },extra||{});
+  SND.tap(); VIB.tap();
+  addRing(fromX,fromY,20,'rgba(255,220,150,.8)',{r1:52,max:.4});
+}
+
+function returnItem(h){
+  const home=homeOf(h.id);
+  g.ret.push({id:h.id,x:h.x,y:h.y,rot:h.rot,capOpen:h.capOpen,cutPieces:h.cutPieces,
+    hx:home.x,hy:home.y,t:0,dur:.26});
+}
+function homeOf(id){
+  const it=R.items.find(o=>o.id===id);
+  if(id==='tomato'&&g.boardTomato) return {x:R.tomatoHome.x,y:R.tomatoHome.y};
+  return it?{x:it.x,y:it.y}:{x:360,y:H*.7};
+}
+
+function drawReturns(c){
+  for(let i=0;i<g.ret.length;i++){
+    const r=g.ret[i];
+    const p=clamp(r.t/r.dur,0,1);
+    const e=easeOut(p);
+    const x=lerp(r.x,r.hx,e), y=lerp(r.y,r.hy,e)-Math.sin(p*Math.PI)*30;
+    const sc=lerp(1,.92,e);
+    if(r.id==='egg') drawEgg(c,x,y,r.rot*(1-e),sc,false);
+    else if(r.id==='tomato'){
+      if(r.cutPieces>0){
+        c.save(); c.translate(x,y); c.scale(sc,sc);
+        c.fillStyle='#dd3f2b';
+        c.beginPath(); c.moveTo(-14,0); c.quadraticCurveTo(-5,-13,13,-7);
+        c.quadraticCurveTo(15,8,-5,10); c.closePath(); c.fill();
+        c.restore();
+      }else drawTomatoWhole(c,x,y,r.rot*(1-e),sc,false);
+    }
+    else if(r.id==='scallion') drawScallion(c,x,y,r.rot*(1-e),sc);
+    else drawBottle(c,x,y,r.rot*(1-e),sc,r.id,r.capOpen);
+  }
+}
+
+/* ========================================================================
+   命中检测
+   ======================================================================== */
+function hitItem(x,y){
+  if(g.boardTomato&&g.boardTomato.state==='cut'){
+    if(Math.hypot(x-R.tomatoHome.x,y-R.tomatoHome.y)<88) return {id:'tomato',fromBoard:true,x:R.tomatoHome.x,y:R.tomatoHome.y,cutPieces:g.boardTomato.pieces};
+  }
+  for(let i=R.items.length-1;i>=0;i--){
+    const it=R.items[i];
+    if(it.id==='tomato'&&g.boardTomato) continue;
+    if(!doesItemExist(it.id)) continue;
+    if(Math.hypot(x-it.x,y-it.y)<62) return it;
+  }
+  return null;
+}
+function hitPan(x,y){ return overPan(x,y,1.02); }
+function hitHandle(x,y){ return Math.hypot(x-(R.pan.x-R.pan.rx-46),y-(R.pan.y+6))<96; }
+
+/* ========================================================================
+   指针
+   ======================================================================== */
+const P={down:false,x:0,y:0,px:0,py:0,vx:0,vy:0,sx:0,sy:0,t0:0,mode:'none',path:[],dAcc:0,panStart:0,cutDone:false,lastUp:0};
+let nowMs=0;
+
+function basePos(e){
+  const r=cv.getBoundingClientRect();
+  return {x:(e.clientX-r.left)/Math.max(1,r.width)*W,y:(e.clientY-r.top)/Math.max(1,r.height)*H};
+}
+
+function onDown(e){
+  e.preventDefault();
+  audioOn();
+  const p=basePos(e);
+  P.down=true; P.x=p.x; P.y=p.y; P.px=p.x; P.py=p.y;
+  P.sx=p.x; P.sy=p.y; P.t0=nowMs; P.vx=0; P.vy=0; P.mode='none'; P.dAcc=0; P.cutDone=false;
+
+  if(g.phase==='intro'){ startGame(); return; }
+  if(g.book){ g.book=false; SND.page(); return; }
+  if(g.gacha){ tapGacha(); return; }
+  if(g.phase==='result'){ tapResult(p); return; }
+  if(g.phase!=='cook') return;
+  if(g.hold) return;
+
+  // 出锅按钮
+  if(Math.hypot(p.x-R.btn.x,p.y-R.btn.y)<R.btn.r+8){
+    P.mode='btn';
+    if(g.canServe) { SND.tap(); VIB.tap(); }
+    else { SND.buzz(); toastTip('还没熟呢，先把料下齐、炒一炒'); }
+    return;
+  }
+  // 灶台开关
+  if(Math.hypot(p.x-R.knob.x,p.y-R.knob.y)<56){
+    P.mode='knob'; return;
+  }
+  // 手持物
+  const it=hitItem(p.x,p.y);
+  if(it){
+    if(it.id==='egg'&&g.ingredient.egg<=0){ toastTip('鸡蛋用完了'); return; }
+    if(it.id==='tomato'&&it.fromBoard){
+      pickUp('tomato',it.x,it.y,{cutPieces:it.cutPieces,fromBoard:true});
+    }else{
+      pickUp(it.id,it.x,it.y-14);
+    }
+    P.mode='item';
+    return;
+  }
+  // 砧板上的番茄 -> 切
+  if(g.boardTomato&&g.boardTomato.state==='ready'&&Math.hypot(p.x-R.tomatoHome.x,p.y-R.tomatoHome.y)<96){
+    P.mode='cut'; return;
+  }
+  // 锅把 -> 晃锅
+  if(hitHandle(p.x,p.y)){ P.mode='pan'; P.panStart=g.panX; g.tossHold=true; return; }
+  // 锅面 -> 翻炒
+  if(hitPan(p.x,p.y)){
+    if(g.chunks.length>0){
+      P.mode='stir'; g.stirHold=true;
+      g.stirAngle=Math.atan2(p.y-(R.pan.y+g.panY),p.x-(R.pan.x+g.panX));
+      g.stirPrev=g.stirAngle;
+    }else{
+      P.mode='pan'; P.panStart=g.panX; g.tossHold=true;
+    }
+    return;
+  }
+  P.mode='none';
+}
+
+function onMove(e){
+  if(!P.down) return;
+  e.preventDefault();
+  const p=basePos(e);
+  const dt=Math.max(1,nowMs-P.t0)/1000;
+  P.vx=(p.x-P.x)/Math.max(1,nowMs-(P.lastT||nowMs-16))*1000;
+  P.lastT=nowMs;
+  P.x=p.x; P.y=p.y;
+
+  if(g.phase!=='cook') return;
+
+  if(P.mode==='item'&&g.hold){
+    const h=g.hold;
+    const dx=p.x-P.px, dy=p.y-P.py;
+    h.x=lerp(h.x,p.x,0.55);
+    h.y=lerp(h.y,p.y-26,0.55);
+    h.rot=clamp(h.rot+dx*0.004,-.5,.5);
+    h.t+=1/60;
+    const over=overPan(p.x,p.y,1.06);
+    h.overPan=over;
+
+    // 油/盐/糖：向上搓开盖
+    if(!h.capOpen&&(h.id==='oil'||h.id==='salt'||h.id==='sugar')){
+      if(dy<-4&&(P.sy-p.y)>36){
+        h.capOpen=true; g.capOpen[h.id]=true;
+        SND.capPop(); VIB.tick();
+        addWord(h.x+30,h.y-64,'啵！',{size:30,color:'#ffe9a8'});
+        spawnParts(h.x+16,h.y-52,'cap');
+      }
+    }
+    // 鸡蛋：快速下滑敲壳
+    if(h.id==='egg'&&over){
+      if(dy>14&&(nowMs-(h.lastKnock||0))>230) knockEgg(h,Math.abs(dy)*1.2);
+    }
+    // 番茄块入锅
+    if(h.id==='tomato'&&h.cutPieces>0&&over&&p.y<R.pan.y+R.pan.ry*.6){
+      pourTomato(h);
+    }
+    // 撒料 / 倒油（在 step 里按真实时间推进）
+  }
+  else if(P.mode==='stir'){
+    const cx=R.pan.x+g.panX, cy=R.pan.y+g.panY;
+    const a=Math.atan2(p.y-cy,p.x-cx);
+    let d=a-g.stirPrev;
+    if(d>Math.PI) d-=TAU; if(d<-Math.PI) d+=TAU;
+    g.stirPrev=a;
+    g.stirAngle=a;
+    P.dAcc+=Math.abs(d);
+    if(P.dAcc>0.5&&(nowMs-g.stirTick)>110){
+      P.dAcc=0; g.stirTick=nowMs;
+      stirTick(Math.abs(P.vx)+Math.abs(P.vy));
+    }
+  }
+  else if(P.mode==='pan'){
+    const dx=p.x-P.sx;
+    g.panX=clamp(dx*0.75,-52,52);
+    g.panRot=g.panX*0.0035;
+    if(Math.abs(dx)>44&&(nowMs-(g.lastToss||0))>420){
+      g.lastToss=nowMs; toss(Math.abs(dx));
+    }
+  }
+  else if(P.mode==='cut'){
+    const sp=Math.hypot(P.vx,P.vy);
+    if(!P.cutDone&&sp>260&&Math.hypot(p.x-R.tomatoHome.x,p.y-R.tomatoHome.y)<110){
+      P.cutDone=true;
+      cutTomato(sp);
+    }
+  }
+  P.px=p.x; P.py=p.y;
+}
+
+function onUp(e){
+  if(!P.down) return;
+  e.preventDefault();
+  P.down=false;
+  const p=basePos(e);
+  P.lastUp=nowMs;
+
+  if(g.phase!=='cook'){ return; }
+
+  const moved=Math.hypot(p.x-P.sx,p.y-P.sy);
+  const dur=nowMs-P.t0;
+
+  if(P.mode==='item'&&g.hold){
+    const h=g.hold;
+    // 敲够两下的蛋，松手也直接裂开
+    if(h.id==='egg'&&h.knocks>=2){ splitEgg(h); return; }
+    // 锅上方轻点 = 敲一下
+    if(h.id==='egg'&&h.overPan&&moved<16&&dur<330){
+      knockEgg(h,11);
+      if(h.knocks>=2){ return; }
+      g.hold=null; returnItem(h); return;
+    }
+    if(h.id==='egg'&&!h.overPan&&moved<14&&dur<260){
+      toastTip('把鸡蛋拿到锅上方，再快速下滑敲壳');
+      SND.tap();
+      g.hold=null; returnItem(h); return;
+    }
+    if(h.id==='tomato'&&!h.cutPieces){
+      // 放到砧板
+      if(Math.abs(h.x-R.boardC.x)<170&&Math.abs(h.y-R.boardC.y)<150){
+        g.hold=null;
+        g.boardTomato={state:'ready',pieces:0,wobble:0};
+        SND.plop(); VIB.tap();
+        addWord(R.tomatoHome.x,R.tomatoHome.y-70,'咚！',{size:34});
+        addRing(R.tomatoHome.x,R.tomatoHome.y,26,'rgba(255,220,160,.7)',{r1:70});
+        toastTip('挥刀切三下：在番茄上快速划一下');
+        return;
+      }
+    }
+    if((h.id==='salt'||h.id==='sugar'||h.id==='oil')&&!h.capOpen&&h.id!=='oil'){
+      toastTip('盖还没开：手指在瓶口向上搓一下');
+    }
+    if(h.id==='oil'&&!h.capOpen){
+      toastTip('瓶盖还没拧开呢');
+    }
+    if(h.capOpen){
+      g.capOpen[h.id]=false;
+      h.capOpen=false;
+      SND.capClose(); VIB.tick();
+      addWord(h.x+10,h.y-58,'咔哒',{size:24,color:'#f0e0c0'});
+    }
+    g.hold=null;
+    returnItem(h);
+    SND.tap();
+    return;
+  }
+  if(P.mode==='knob'){
+    if(moved<18&&dur<420) toggleFlame();
+    return;
+  }
+  if(P.mode==='stir'){
+    g.stirHold=false;
+    return;
+  }
+  if(P.mode==='pan'){
+    g.tossHold=false;
+    if(Math.abs(p.x-P.sx)>90) { /* 已在 move 里 toss */ }
+    return;
+  }
+  if(P.mode==='cut'){
+    if(!P.cutDone&&moved>50){ cutTomato(400); }
+    return;
+  }
+  if(P.mode==='btn'){
+    if(moved<20&&dur<420&&g.canServe) doServe();
+    return;
+  }
+  // 空点：猫叫
+  if(moved<12&&dur<300){
+    g.muT++;
+    if(g.muT%4===0) SND.meow();
+  }
+}
+
+/* ========================================================================
+   动作：点火 / 敲蛋 / 倒油 / 撒料 / 切 / 炒 / 晃锅
+   ======================================================================== */
+function toggleFlame(){
+  if(g.flame<0.15){
+    g.targetFlame=1;
+    SND.ignite(); VIB.soft();
+    addRing(R.knob.x,R.knob.y,26,'rgba(120,200,255,.8)',{r1:90,max:.6});
+    addWord(R.pan.x,R.pan.y+40,'呼——',{size:30,color:'#ffd58a'});
+    toastTip('火起来了：锅要先烧热，再倒油');
+  }else{
+    g.targetFlame=0;
+    SND.click(); VIB.tick();
+    addWord(R.pan.x,R.pan.y+30,'噗',{size:26,color:'#cfd8e0'});
+  }
+}
+
+function knockEgg(h,power){
+  const now=nowMs;
+  if(now-(h.lastKnock||0)<200) return;
+  if(g.eggKnocks>=2) return;
+  h.lastKnock=now;
+  g.eggKnocks++;
+  h.knocks=g.eggKnocks;
+  const pw=clamp(power/12,0.7,1.5);
+  SND.knock(pw); VIB.knock(); bumpCombo();
+  shake(3+pw*3);
+  addWord(h.x+34,h.y-46,g.eggKnocks===1?'嗒！':'咔！',{size:32+pw*6,color:'#fff3cf'});
+  addRing(h.x+18,h.y-28,10,'rgba(255,240,190,.9)',{r1:44,max:.3});
+  spawnParts(h.x+18,h.y-28,'shellDust');
+  if(g.eggKnocks>=2){
+    setTimeout(function(){
+      if(g.hold===h) splitEgg(h);
+    },150);
+  }else{
+    addWord(h.x+70,h.y-84,'再敲一下',{size:22,color:'#ffe0a0'});
+  }
+}
+
+function splitEgg(h){
+  const px=h.x, py=h.y;
+  g.hold=null;
+  g.eggKnocks=0;
+  h.knocks=0;
+  g.ingredient.egg=Math.max(0,g.ingredient.egg-1);
+  SND.crack(); VIB.soft(); shake(9); flash(.12);
+  addWord(px,py-64,'咔嚓！',{size:40,color:'#fff0c0'});
+  // 蛋液飞入锅
+  const cx=R.pan.x+g.panX, cy=R.pan.y+g.panY;
+  for(let i=0;i<3;i++){
+    addPart({x:px+rnd(-8,8),y:py,vx:(cx-px)*rnd(.8,1.2)/60,vy:(cy-py)/60+rnd(-2,2),g:2000,
+      life:0,max:.55,size:rnd(9,15),color:'rgba(255,248,225,.95)',type:'dot',squash:.85});
+  }
+  addPart({x:px,y:py,vx:(cx-px)/60,vy:(cy-py)/60,g:2000,life:0,max:.55,size:16,color:'#ffc93c',type:'dot'});
+  // 蛋壳两半
+  for(let i=0;i<2;i++){
+    addPart({x:px,y:py,vx:(i?1:-1)*rnd(2,4),vy:-rnd(2,4),g:1500,life:0,max:1.2,size:11,
+      color:'#efe0c6',type:'dot',rot:rnd(0,3),vr:(i?6:-6)});
+  }
+  setTimeout(()=>{
+    addEggInPan();
+    if(g.ingredient.egg<=0&&g.eggsInPan<2){ toastTip('再打一个蛋'); }
+    else toastTip('第二个蛋也下去了，蛋液遇热会马上定型');
+  },380);
+}
+
+function addEggInPan(){
+  const n=4;
+  for(let i=0;i<n;i++){
+    const a=(i/n)*TAU+rnd(-.25,.25);
+    g.chunks.push({k:'egg',x:Math.cos(a)*rnd(34,54),y:Math.sin(a)*rnd(8,18),
+      hx:Math.cos(a)*rnd(34,54),hy:Math.sin(a)*rnd(8,18),r:rnd(24,32),rot:rnd(0,3),spin:rnd(-.4,.4),cook:0,lift:0,ph:rnd(0,6)});
+  }
+  g.chunks.push({k:'yolk',x:rnd(-10,10),y:0,hx:0,hy:0,r:17,rot:0,spin:0,cook:0,lift:0,ph:0});
+  g.eggsInPan++;
+  SND.sizzleHit(.5); VIB.pour();
+  setLoop(AU.sizzle,0.13,.06);
+  addWord(R.pan.x,R.pan.y-30,'滋啦——',{size:38,color:'#ffdf9a'});
+  addRing(R.pan.x,R.pan.y,40,'rgba(255,220,140,.6)',{r1:150,max:.6});
+  shake(6);
+  spawnParts(R.pan.x,R.pan.y,'splash');
+  bumpCombo();
+}
+
+function oilDrip(h){
+  const cx=R.pan.x+g.panX, cy=R.pan.y+g.panY;
+  g.oilPoured+=0.05;
+  g.oilPool=clamp(g.oilPool+0.055,0,1);
+  addPart({x:h.x+54,y:h.y-18,vx:rnd(-.5,.5),vy:rnd(3,5),g:1400,life:0,max:.4,size:rnd(3,6),
+    color:'rgba(255,206,90,.95)',type:'dot'});
+  if(Math.random()<0.5) SND.oilOut();
+  setLoop(AU.pour,0.09,.05);
+  if(g.flame>0.2&&Math.random()<0.25){
+    SND.sizzleHit(.25);
+    addWord(cx+rnd(-40,40),cy-24,'滋…',{size:24,color:'#ffe0a0'});
+  }
+  if(g.oilPool>=0.99&&!g.oilFull){ g.oilFull=true; toastTip('油够了！再多就成油炸了'); }
+}
+
+function sprinkle(kind){
+  const cx=R.pan.x+g.panX, cy=R.pan.y+g.panY;
+  if(kind==='salt') g.salt++; else g.sugar++;
+  SND.sprinkle(); VIB.tick();
+  for(let i=0;i<9;i++){
+    addPart({x:cx+rnd(-46,46),y:cy-rnd(6,26),vx:rnd(-.5,.5),vy:rnd(-1,1.4),g:220,
+      life:0,max:rnd(.5,.9),size:rnd(1.6,2.8),color:kind==='salt'?'#fff':'#f0d8ac',type:'dot'});
+  }
+  addRing(cx,cy-16,20,'rgba(255,255,255,.5)',{r1:100,max:.4});
+  addWord(cx+rnd(-30,30),cy-56,kind==='salt'?'沙…':'簌…',{size:26,color:'#fdf6e0'});
+  if(kind==='salt'&&g.salt===3){
+    toastTip('咸淡刚好，糖只要再抖两下');
+    say('猫：闻到香味了');
+  }
+  if(kind==='salt'&&g.salt===6){ say('猫：有点咸了，我喝口水'); SND.buzz(); }
+  if(kind==='sugar'&&g.sugar===2){ toastTip('糖提鲜，够了'); }
+  if(kind==='sugar'&&g.sugar>=5){ say('猫：这是要做拔丝番茄？'); }
+}
+
+function cutTomato(speed){
+  const b=g.boardTomato;
+  if(!b) return;
+  g.cutCuts=(g.cutCuts||0)+1;
+  g.cuts=Math.min(3,(g.cuts||0)+1);
+  b.pieces=Math.min(8,b.pieces+2);
+  b.wobble=rnd(-.05,.05);
+  g.cutAnim={t:0,dur:.3};
+  const pw=clamp(speed/500,.7,1.6);
+  SND.chop(pw); SND.slice(); VIB.chop();
+  shake(3+pw*4);
+  addWord(R.tomatoHome.x+rnd(-16,40),R.tomatoHome.y-rnd(48,78),'咔嚓',{size:30+pw*6,color:'#ffeccb'});
+  for(let i=0;i<7;i++){
+    addPart({x:R.tomatoHome.x+rnd(-20,20),y:R.tomatoHome.y+rnd(-6,10),vx:rnd(-2,2),vy:rnd(-3,-.5),
+      g:1200,life:0,max:rnd(.4,.8),size:rnd(2,4),color:'#e04a33',type:'dot'});
+  }
+  if(pw>1.15){ g.perfectCuts++; addWord(R.tomatoHome.x+50,R.tomatoHome.y-90,'刀工+1',{size:22,color:'#9be07a'}); }
+  if(g.cuts>=3){
+    b.state='cut';
+    SND.bell(); VIB.ok();
+    toastTip('切好了！把番茄块抓进锅里');
+    say('猫：切得还行，没切到手');
+    bumpCombo();
+  }else{
+    toastTip('再切 '+(3-g.cuts)+' 刀');
+  }
+}
+
+function pourTomato(h){
+  g.hold=null;
+  g.tomatoInPan=Math.max(1,g.tomatoInPan);
+  const cx=R.pan.x+g.panX, cy=R.pan.y+g.panY;
+  for(let i=0;i<7;i++){
+    const a=(i/7)*TAU;
+    addPart({x:h.x,y:h.y,vx:(cx-h.x)/60+rnd(-1,1),vy:(cy-h.y)/60,g:1600,life:0,max:.5,
+      size:rnd(8,13),color:'#dd3f2b',type:'dot',rot:rnd(0,3),vr:rnd(-5,5)});
+    g.chunks.push({k:'tomato',x:Math.cos(a)*rnd(30,60),y:Math.sin(a)*rnd(10,24),
+      hx:Math.cos(a)*rnd(30,60),hy:Math.sin(a)*rnd(10,24),r:rnd(11,16),rot:rnd(0,3),spin:rnd(-.6,.6),cook:0,lift:0,ph:rnd(0,6)});
+  }
+  g.boardTomato=null;
+  g.ingredient.tomato=0;
+  SND.plop(); SND.sizzleHit(.45); VIB.pour();
+  setLoop(AU.sizzle,0.16,.06);
+  addWord(cx,cy-40,'哗——滋啦！',{size:34,color:'#ffd98a'});
+  shake(7); bumpCombo();
+  toastTip('番茄出水了，这就是“炒出沙”');
+}
+
+function stirTick(speed){
+  g.stir=Math.min(9,(g.stir||0)+1);
+  g.stirAnim=.3;
+  const pw=clamp(speed/700,.6,1.5);
+  SND.stir(pw); VIB.tick();
+  for(let i=0;i<4;i++){
+    const a=rnd(0,TAU), rr2=rnd(20,80);
+    addPart({x:R.pan.x+g.panX+Math.cos(a)*rr2,y:R.pan.y+g.panY+Math.sin(a)*rr2*.4,
+      vx:-Math.sin(a)*2,vy:Math.cos(a)*1,g:300,life:0,max:.4,size:rnd(1.5,3),
+      color:'rgba(255,200,120,.9)',type:'dot'});
+  }
+  if(g.stir===3){
+    addWord(R.pan.x,R.pan.y-46,'翻！',{size:36,color:'#ffe6a8'});
+    toastTip('差不多了，晃晃锅让受热均匀');
+  }
+  if(g.stir>=5&&g.toss===0) toastTip('再左右晃晃锅，锅气就上来了');
+}
+
+function toss(power){
+  const pw=clamp(power/120,.7,1.5);
+  g.toss=(g.toss||0)+1;
+  SND.toss(); VIB.toss(); shake(10*pw);
+  addWord(R.pan.x+rnd(-30,30),R.pan.y-60,'哗！',{size:40,color:'#ffe9b0'});
+  const cx=R.pan.x+g.panX, cy=R.pan.y+g.panY;
+  for(let i=0;i<14;i++){
+    addPart({x:cx+rnd(-70,70),y:cy+rnd(-8,14),vx:rnd(-2,2),vy:-rnd(2.5,5.5),g:900,
+      life:0,max:rnd(.5,.9),size:rnd(2,4),color:'rgba(255,190,90,.9)',type:'dot'});
+  }
+  g.chunks.forEach((ch,i)=>{
+    ch.lift=70+rw(i)*90;
+    ch.hx+=rnd(-8,8); ch.hy+=rnd(-4,4);
+  });
+  if(g.toss===1){ toastTip('锅气到手！这一下值 10 分'); }
+}
+function rw(i){ return ((Math.sin(i*12.9898)*43758.5453)%1+1)%1; }
+
+/* ========================================================================
+   出锅 / 结算
+   ======================================================================== */
+function serveReady(){
+  return g.eggsInPan>=2&&g.tomatoInPan>=1&&g.cook>0.28;
+}
+
+function doServe(){
+  if(!g.canServe) return;
+  g.canServe=false;
+  SND.bell(); VIB.ok(); flash(.28); shake(8);
+  addWord(R.pan.x,R.pan.y-90,'出锅！',{size:52,color:'#fff1c8'});
+  g.serveAnim={t:0,dur:.95};
+  g.chunks.forEach((ch,i)=>{
+    ch.sx=R.pan.x+ch.x; ch.sy=R.pan.y+ch.y;
+    ch.tx=R.plate.x+rnd(-32,32); ch.ty=R.plate.y-rnd(0,20)-i*1.2;
+  });
+  setLoop(AU.sizzle,0,.2);
+  g.phase='serving';
+  setTimeout(()=>{ buildResult(); },1000);
+}
+
+function calcDims(){
+  const heatAvg=g.heatN?(g.heatSum/g.heatN):0;
+  const dims=[];
+  const fire=clamp(100-Math.abs(heatAvg-0.78)*130-g.burn*55,0,100);
+  const season=clamp(100-Math.abs(g.salt-3)*15-Math.abs(g.sugar-2)*13,0,100);
+  const knife=clamp(30+g.cuts*19+g.perfectCuts*9,0,100);
+  const wok=clamp(26+Math.min(g.stir,6)*10+Math.min(g.toss,3)*11,0,100);
+  const look=clamp(34+(g.scallion?16:0)+(g.tomatoInPan?12:0)-g.burn*45-g.scorch*22+(g.oilPool>0.2?6:0),0,100);
+  dims.push({n:'火候',v:fire},{n:'调味',v:season},{n:'刀工',v:knife},{n:'翻炒',v:wok},{n:'卖相',v:look});
+  return dims;
+}
+
+function buildResult(){
+  const dims=calcDims();
+  const score=Math.round(dims[0].v*0.28+dims[1].v*0.2+dims[2].v*0.16+dims[3].v*0.22+dims[4].v*0.14);
+  const grade=score>=90?'S':score>=78?'A':score>=64?'B':'C';
+  let worst=dims[0];
+  dims.forEach(d=>{ if(d.v<worst.v) worst=d; });
+  let comment='';
+  if(score>=90) comment='这盘能上桌了，猫都凑过来了。';
+  else if(worst.n==='火候') comment='火候没跟上：锅要热，动作要快。';
+  else if(worst.n==='调味') comment='咸淡差点意思，盐三抖、糖两抖刚刚好。';
+  else if(worst.n==='刀工') comment='番茄块太大，切小点更容易出沙。';
+  else if(worst.n==='翻炒') comment='翻得不够，锅里没听到那股锅气。';
+  else comment='卖相差了点，撒把葱花立刻不一样。';
+  if(g.burn>0.5) comment='有点糊了…下次火小一点，勤翻。';
+
+  const oldXp=SAVE.xp;
+  const gain=Math.round(score*0.9)+(g.perfectCuts*6)+Math.min(g.toss,3)*8;
+  SAVE.xp+=gain;
+  SAVE.plays++;
+  SAVE.streak++;
+  SAVE.best=Math.max(SAVE.best,score);
+  SAVE.bestStreak=Math.max(SAVE.bestStreak,SAVE.streak);
+  persist();
+
+  g.result={score:score,grade:grade,dims:dims,comment:comment,xpGain:gain,boxOpened:false,hit:{}};
+  g.phase='result';
+  g.chunks=[];
+  g.serveAnim=null;
+  if(score>=78) SND.bell(); else SND.fail();
+  VIB.win();
+}
+
+function tapResult(p){
+  const hit=g.result&&g.result.hit;
+  if(!hit) return;
+  const inR=(r)=>r&&p.x>r.x&&p.x<r.x+r.w&&p.y>r.y&&p.y<r.y+r.h;
+  if(inR(hit.box)){
+    if(!g.result.boxOpened){ g.result.boxOpened=true; openBox(); }
+    else SND.buzz();
+    return;
+  }
+  if(inR(hit.again)){ restart(); SND.page(); return; }
+  if(inR(hit.book)){ g.book=true; SND.page(); return; }
+}
+
+/* ========================================================================
+   盲盒
+   ======================================================================== */
+function openBox(){
+  SAVE.opened++;
+  let r=1;
+  const x=Math.random();
+  if(x<0.05) r=4; else if(x<0.2) r=3; else if(x<0.5) r=2; else r=1;
+  if(SAVE.opened%8===0&&r<3) r=3;
+  let pool=REWARDS.filter(o=>o.r===r&&!SAVE.items[o.id]);
+  if(pool.length===0) pool=REWARDS.filter(o=>o.r===r);
+  const rw2=pool[Math.floor(Math.random()*pool.length)];
+  const isNew=!SAVE.items[rw2.id];
+  if(isNew){ SAVE.items[rw2.id]=true; } else { SAVE.shards+=15; }
+  persist();
+  g.gacha={phase:'in',t:0,rw:rw2,isNew:isNew};
+  SND.whoosh();
+}
+
+function tapGacha(){
+  const ga=g.gacha;
+  if(!ga) return;
+  if(ga.phase==='card'&&ga.t>0.6){
+    g.gacha=null;
+    savePersistSafe();
+  }
+}
+function savePersistSafe(){ persist(); }
+
+/* ========================================================================
+   开始 / 重开
+   ======================================================================== */
+function startGame(){
+  initAudio(); audioOn();
+  g.phase='cook';
+  SND.bell();
+  toastTip('先点火，再倒油——别急着下蛋');
+  document.getElementById('boot').style.opacity='0';
+  setTimeout(()=>{ const b=document.getElementById('boot'); if(b) b.style.display='none'; },500);
+}
+
+function restart(){
+  g.phase='cook';
+  g.flame=0; g.targetFlame=0; g.heat=0; g.oilPool=0; g.oilPoured=0;
+  g.eggsInPan=0; g.tomatoInPan=0; g.chunks=[]; g.stir=0; g.toss=0;
+  g.salt=0; g.sugar=0; g.scallion=0; g.scorch=0; g.cook=0; g.burn=0;
+  g.cuts=0; g.perfectCuts=0; g.combo=0; g.comboT=0;
+  g.boardTomato=null; g.hold=null; g.ret=[]; g.result=null; g.gacha=null;
+  g.ingredient={egg:2,tomato:1,oil:1,salt:1,sugar:1,scallion:1};
+  g.capOpen={oil:false,salt:false,sugar:false};
+  g.panX=0; g.panY=0; g.panRot=0; g.canServe=false; g.serveAnim=null;
+  g.heatSum=0; g.heatN=0; g.muT=0; g.tip=null; g.eggKnocks=0; g.step=0;
+  g.cutCuts=0; g.oilFull=false; g.lastToss=0;
+  FX.parts.length=0; FX.words.length=0; FX.rings.length=0; FX.steam.length=0;
+  toastTip('新的一份，火候记得看着点');
+}
+
+/* ========================================================================
+   粒子生成
+   ======================================================================== */
+function spawnParts(x,y,kind){
+  if(kind==='splash'){
+    for(let i=0;i<16;i++){
+      const a=rnd(-Math.PI,0);
+      addPart({x:x+rnd(-50,50),y:y+rnd(-10,10),
+        vx:Math.cos(a)*rnd(1.5,4),vy:Math.sin(a)*rnd(2,5),g:900,
+        life:0,max:rnd(.4,.8),size:rnd(2.5,5),color:'rgba(255,214,130,.95)',type:'dot'});
+    }
+  }else if(kind==='shellDust'){
+    for(let i=0;i<6;i++){
+      addPart({x:x+rnd(-10,10),y:y+rnd(-6,6),vx:rnd(-1,1),vy:rnd(-1.6,-.2),g:500,
+        life:0,max:rnd(.3,.6),size:rnd(1.4,2.6),color:'rgba(245,232,208,.9)',type:'dot'});
+    }
+  }else if(kind==='cap'){
+    for(let i=0;i<5;i++){
+      addPart({x:x+rnd(-8,8),y:y+rnd(-6,6),vx:rnd(-2,2),vy:rnd(-2,-.4),g:600,
+        life:0,max:.45,size:rnd(1.6,3),color:'rgba(255,240,200,.85)',type:'dot'});
+    }
+  }
+}
+
+/* ========================================================================
+   更新
+   ======================================================================== */
+function step(dt){
+  nowMs=performance.now();
+  g.t+=dt;
+
+  if(g.phase==='intro'){
+    g.introT+=dt;
+    updateFX(dt);
+    return;
+  }
+
+  // 火与热
+  g.flame=lerp(g.flame,g.targetFlame,Math.min(1,dt*4));
+  const flick=.9+Math.sin(g.t*11)*.06+Math.sin(g.t*23.3)*.04;
+  const targetHeat=g.flame*flick;
+  g.heat=lerp(g.heat,targetHeat,Math.min(1,dt*2.4));
+  if(g.flame>.25) { g.heatSum+=g.heat; g.heatN++; }
+
+  // 锅体回弹
+  if(P.mode!=='pan'){
+    g.panX=lerp(g.panX,0,Math.min(1,dt*7));
+    g.panRot=lerp(g.panRot,0,Math.min(1,dt*7));
+  }
+  g.panY=lerp(g.panY,0,Math.min(1,dt*9));
+
+  // 手持物：倒油 / 撒料 / 葱花（按真实时间推进，不受事件频率影响）
+  if(g.hold){
+    const h=g.hold;
+    const over=overPan(h.x,h.y,1.08);
+    h.overPan=over;
+    if(h.id==='oil'){
+      if(h.capOpen&&over){
+        h.pouring=true;
+        h.pourT=(h.pourT||0)+dt;
+        if(h.pourT>0.1){ h.pourT=0; oilDrip(h); }
+      }else{ h.pouring=false; }
+    }
+    if((h.id==='salt'||h.id==='sugar')&&h.capOpen&&over){
+      h.shakeT=(h.shakeT||0)+dt;
+      if(h.shakeT>0.26){ h.shakeT=0; sprinkle(h.id); }
+    }
+    if(h.id==='scallion'&&over){
+      g.scallion=1; g.ingredient.scallion=0; g.hold=null;
+      SND.sprinkle(); VIB.tick();
+      addWord(R.pan.x,R.pan.y-46,'葱花！',{size:28,color:'#b7f08a'});
+      for(let i=0;i<12;i++){
+        addPart({x:R.pan.x+rnd(-50,50),y:R.pan.y-rnd(0,30),vx:rnd(-.6,.6),vy:rnd(.4,1.6),
+          g:120,life:0,max:rnd(.5,.9),size:rnd(2,3.4),color:'#7ed957',type:'dot'});
+      }
+      g.chunks.push({k:'scallion',x:0,y:-6,hx:0,hy:-6,r:12,rot:0,spin:0,cook:0,lift:0,ph:0});
+      toastTip('葱花一撒，卖相立刻不一样');
+    }
+  }
+
+  // 内容物
+  if(g.chunks.length>0){
+    const hasHeat=g.heat>0.12;
+    g.cook+=dt*(0.025+(hasHeat?g.heat*0.085:0))*(g.oilPool>0.3?1.15:0.85);
+    if(g.cook>0.95) g.burn+=dt*(g.cook-0.95)*0.55;
+    if(g.heat>0.94&&g.stir<2) g.burn+=dt*0.02;
+    for(let i=0;i<g.chunks.length;i++){
+      const ch=g.chunks[i];
+      ch.ph+=dt;
+      ch.lift=Math.max(0,ch.lift-dt*170);
+      ch.x=lerp(ch.x,ch.hx,Math.min(1,dt*4));
+      ch.y=lerp(ch.y,ch.hy-Math.sin(ch.ph*3+ch.r)*1.6-ch.lift*0.55,Math.min(1,dt*5));
+      ch.rot+=ch.spin*dt*(1+Math.min(3,g.stir)*0.25);
+      ch.cook=g.cook;
+    }
+  }
+  // 焦痕
+  g.scorch=clamp(g.scorch+dt*0.012*(0.35+g.heat)*(1+g.burn*0.8),0,1);
+  // 冒烟
+  if(g.burn>0.18&&Math.random()<0.35){
+    addPart({x:R.pan.x+g.panX+rnd(-80,80),y:R.pan.y+g.panY+rnd(-14,10),
+      vx:rnd(-.35,.35),vy:-rnd(.5,1.5),g:-30,life:0,max:rnd(1.1,2),size:rnd(8,18),
+      color:'rgba(96,86,80,.32)',type:'dot'});
+    if(Math.random()<0.05){ say('猫：糊了吧？我早说了火小点'); }
+  }
+  // 油锅底噪
+  const sizzleOn=g.chunks.length>0&&g.heat>0.15;
+  setLoop(AU.sizzle,sizzleOn?(0.05+g.heat*0.09):0,.12);
+  if(!(g.hold&&g.hold.pouring)) setLoop(AU.pour,0,.12);
+
+  // 返回动画
+  for(let i=g.ret.length-1;i>=0;i--){
+    const r=g.ret[i]; r.t+=dt;
+    if(r.t>=r.dur) g.ret.splice(i,1);
+  }
+  // 切菜动画
+  if(g.cutAnim){ g.cutAnim.t+=dt; if(g.cutAnim.t>g.cutAnim.dur) g.cutAnim=null; }
+  // 翻炒手臂
+  if(g.stirAnim>0) g.stirAnim-=dt;
+  if(!g.stirHold) g.stirAngle+=dt*1.4;
+  // 出锅动画
+  if(g.serveAnim){ g.serveAnim.t+=dt; }
+
+  // 提示字幕
+  if(g.tip){ g.tip.t-=dt; if(g.tip.t<=0) g.tip=null; }
+  if(g.cat.t>0) g.cat.t-=dt;
+  if(g.comboT>0){ g.comboT-=dt; if(g.comboT<=0) g.combo=0; }
+  g.flash=Math.max(0,g.flash-dt*2.4);
+  g.shakeAmt=Math.max(0,g.shakeAmt-dt*46);
+
+  // 可出锅
+  g.canServe=(g.phase==='cook')&&serveReady()&&!g.hold;
+
+  // 提示
+  const st=currentStep();
+  if(st!==g.step){
+    if(!g.step){ g.step=st; }
+    else{
+      const info=STEP_INFO[st];
+      if(info&&info.tip&&Math.random()<1) toastTip(info.tip);
+      g.step=st;
+    }
+  }
+  const info=STEP_INFO[st];
+  g.hintText=info?info.hint:'';
+  if(info){ const t=info.target(); g.hintTarget={x:t.x,y:t.y,mode:info.mode}; }
+
+  // 盲盒阶段
+  if(g.gacha){
+    const ga=g.gacha;
+    ga.t+=dt;
+    if(ga.phase==='in'&&ga.t>0.24){ ga.phase='shake'; ga.t=0; SND.whoosh(); vib([8,40,8,40]); }
+    else if(ga.phase==='shake'&&ga.t>1.05){ ga.phase='burst'; ga.t=0; SND.gacha(ga.rw.r); flash(.5); vib([30,40,30]); }
+    else if(ga.phase==='burst'&&ga.t>0.42){ ga.phase='card'; ga.t=0; SND.coin(); }
+  }
+
+  updateFX(dt);
+}
+
+function updateFX(dt){
+  const k=dt*60;
+  for(let i=FX.parts.length-1;i>=0;i--){
+    const p=FX.parts[i];
+    p.life+=dt;
+    p.vy+=(p.g||0)*dt;
+    p.x+=p.vx*k;
+    p.y+=p.vy*k;
+    p.rot+=(p.vr||0)*dt;
+    if(p.life>=p.max) FX.parts.splice(i,1);
+  }
+  for(let i=FX.words.length-1;i>=0;i--){
+    const w=FX.words[i]; w.life+=dt;
+    if(w.life>=w.max) FX.words.splice(i,1);
+  }
+  for(let i=FX.rings.length-1;i>=0;i--){
+    const r=FX.rings[i]; r.life+=dt;
+    if(r.life>=r.max) FX.rings.splice(i,1);
+  }
+  for(let i=FX.steam.length-1;i>=0;i--){
+    const s=FX.steam[i]; s.life+=dt;
+    s.y+=s.vy*dt; s.x+=s.vx*dt;
+    if(s.life>=s.max) FX.steam.splice(i,1);
+  }
+}
+
+/* 环形特效绘制 */
+function drawRings(c){
+  for(let i=0;i<FX.rings.length;i++){
+    const r=FX.rings[i];
+    const p=r.life/r.max;
+    c.save();
+    c.globalAlpha=(1-p)*0.8;
+    c.strokeStyle=r.color; c.lineWidth=r.w*(1-p)+1;
+    const rad=lerp(r.r0,r.r1,easeOut(p));
+    c.beginPath(); c.arc(r.x,r.y,rad,0,TAU); c.stroke();
+    c.restore();
+  }
+}
+
+/* ========================================================================
+   出锅飞行
+   ======================================================================== */
+function drawServing(c){
+  const sa=g.serveAnim;
+  if(!sa) return;
+  const p=clamp(sa.t/sa.dur,0,1);
+  const e=easeIO(p);
+  for(let i=0;i<g.chunks.length;i++){
+    const ch=g.chunks[i];
+    if(ch.sx==null) continue;
+    const x=lerp(ch.sx,ch.tx,e)+Math.sin(p*Math.PI)*40*(i%2?1:-1);
+    const y=lerp(ch.sy,ch.ty,e)-Math.sin(p*Math.PI)*(80+rw(i)*70);
+    const sc=lerp(1,.62,p);
+    c.save();
+    c.globalAlpha=1-p*0.15;
+    c.translate(x,y); c.scale(sc,sc); c.rotate(ch.rot+p*3);
+    if(ch.k==='egg'){
+      const ck=clamp(ch.cook,0,1.2);
+      c.fillStyle='rgb(255,'+Math.round(lerp(244,208,ck))+','+Math.round(lerp(210,120,ck))+')';
+      ell(c,0,0,ch.r,ch.r*.72,0); c.fill();
+    }else if(ch.k==='yolk'){
+      c.fillStyle='#ffc22e'; ell(c,0,0,ch.r,ch.r*.86,0); c.fill();
+    }else{
+      c.fillStyle='#dd4a30';
+      c.beginPath(); c.moveTo(-ch.r,0);
+      c.quadraticCurveTo(-ch.r*.5,-ch.r*.8,ch.r*.2,-ch.r*.62);
+      c.quadraticCurveTo(ch.r*.95,-ch.r*.3,ch.r*.85,ch.r*.3);
+      c.quadraticCurveTo(ch.r*.4,ch.r*.8,-ch.r*.3,ch.r*.6);
+      c.closePath(); c.fill();
+    }
+    c.restore();
+  }
+}
+
+/* ========================================================================
+   引导 / 提示
+   ======================================================================== */
+function drawHintGhost(c){
+  if(g.phase!=='cook'||!g.hintTarget) return;
+  const idle=g.idleT||0;
+  const show=idle>1.2;
+  if(!show) return;
+  const t=g.hintTarget;
+  c.save();
+  c.globalAlpha=clamp((idle-1.2)/0.8,0,1);
+  drawGhost(c,t.x,t.y,t.mode);
+  c.restore();
+  if(idle>7){
+    const a=clamp((Math.sin(g.t*5)+1)/2,0,1);
+    c.save();
+    c.globalAlpha=.45+a*.5;
+    c.fillStyle='#ffe0a8'; c.font='700 30px '+KAI; c.textAlign='center';
+    c.fillText('动一动呀～',t.x,t.y-96);
+    c.restore();
+  }
+}
+
+function drawIntro(c){
+  c.save();
+  c.fillStyle='rgba(12,7,4,.74)'; c.fillRect(0,0,W,H);
+  const cy=H*0.5;
+  // 面板
+  c.fillStyle='rgba(30,19,13,.92)';
+  roundRect(c,34,cy-352,652,720,32); c.fill();
+  c.strokeStyle='rgba(255,180,110,.28)'; c.lineWidth=2;
+  roundRect(c,34,cy-352,652,720,32); c.stroke();
+  c.strokeStyle='rgba(255,180,110,.14)'; c.lineWidth=1.4;
+  roundRect(c,46,cy-340,628,696,26); c.stroke();
+  // 标题
+  c.textAlign='center';
+  c.fillStyle='rgba(255,180,90,.14)';
+  ell(c,W/2,cy-268,214,58,0); c.fill();
+  c.fillStyle='#ffe9c0'; c.font='800 62px '+KAI;
+  c.fillText('番茄炒蛋',W/2,cy-250);
+  c.fillStyle='rgba(255,235,205,.62)'; c.font='600 23px '+FONT;
+  c.fillText('一根手指，从打蛋到出锅',W/2,cy-202);
+
+  const lines=[
+    ['捏','拿起','食材跟着手指走，到锅上方才松手'],
+    ['拧','开盖','油盐罐要先向上搓一下才打得开'],
+    ['敲','打蛋','锅沿敲两下，蛋液才会掉下来'],
+    ['切','刀工','砧板上来回挥刀，切三下'],
+    ['炒','锅气','锅里画圈翻炒，再左右晃锅']
+  ];
+  let ly=cy-150;
+  for(let i=0;i<lines.length;i++){
+    const L=lines[i];
+    c.fillStyle='rgba(255,255,255,.06)';
+    roundRect(c,W/2-252,ly-32,504,60,16); c.fill();
+    c.fillStyle='#ffcd7d'; c.font='700 26px '+KAI; c.textAlign='left'; c.textBaseline='middle';
+    c.fillText(L[0],W/2-230,ly);
+    c.fillStyle='#fff0d4'; c.font='700 22px '+FONT;
+    c.fillText(L[1],W/2-184,ly);
+    c.fillStyle='rgba(255,240,220,.55)'; c.font='500 19px '+FONT;
+    c.fillText(L[2],W/2-120,ly,380);
+    ly+=70;
+  }
+  const pu=(Math.sin(g.t*3)+1)/2;
+  c.fillStyle='rgba(255,190,100,'+(0.55+pu*0.45)+')';
+  c.font='700 30px '+FONT; c.textAlign='center';
+  c.fillText('轻点屏幕，开始做饭',W/2,cy+270);
+  c.fillStyle='rgba(255,235,210,.36)'; c.font='500 18px '+FONT;
+  c.fillText('建议开声音 · 有震动反馈',W/2,cy+314);
+  c.restore();
+}
+
+/* ========================================================================
+   渲染
+   ======================================================================== */
+function render(){
+  ctx.setTransform(cv.width/W,0,0,cv.height/H,0,0);
+  ctx.save();
+  const sh=g.shakeAmt;
+  if(sh>0.3) ctx.translate(rnd(-sh,sh),rnd(-sh,sh));
+  ctx.drawImage(bgCv,0,0,W,H);
+
+  drawFlameBack(ctx);
+  drawPan(ctx);
+  drawFrontFlames(ctx);
+  drawSteam(ctx);
+  drawBoardTomato(ctx);
+  drawKnifeRest(ctx);
+  drawItems(ctx);
+  drawReturns(ctx);
+  drawKitchenHands(ctx);
+  drawHold(ctx);
+  drawServing(ctx);
+  drawCat(ctx);
+  drawRings(ctx);
+  drawParts(ctx);
+  drawWords(ctx);
+  ctx.restore();
+
+  drawTopBar(ctx);
+  drawHeatGauge(ctx);
+  drawCombo(ctx);
+  drawTipToast(ctx);
+  if(g.phase==='cook'){
+    drawHintBar(ctx);
+    drawHintGhost(ctx);
+    drawActionButton(ctx);
+  }
+  drawFlash(ctx);
+  if(g.phase==='result') drawResult(ctx);
+  if(g.gacha) drawGacha(ctx);
+  drawBook(ctx);
+  if(g.phase==='intro') drawIntro(ctx);
+}
+
+/* ========================================================================
+   主循环
+   ======================================================================== */
+let lastT=0;
+function loop(ts){
+  if(!lastT) lastT=ts;
+  let dt=(ts-lastT)/1000;
+  lastT=ts;
+  if(!isFinite(dt)||dt<=0) dt=0.016;
+  dt=Math.min(0.05,dt);
+  // 空闲计时
+  if(P.down) g.idleT=0; else g.idleT=(g.idleT||0)+dt;
+  step(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+/* ========================================================================
+   事件绑定 & 启动
+   ======================================================================== */
+cv.addEventListener('pointerdown',onDown,{passive:false});
+window.addEventListener('pointermove',onMove,{passive:false});
+window.addEventListener('pointerup',onUp,{passive:false});
+window.addEventListener('pointercancel',onUp,{passive:false});
+window.addEventListener('contextmenu',function(e){ e.preventDefault(); });
+document.addEventListener('touchmove',function(e){ e.preventDefault(); },{passive:false});
+window.addEventListener('resize',function(){ resize(); });
+window.addEventListener('orientationchange',function(){ setTimeout(resize,220); });
+
+g.idleT=0; g.introT=0; g.eggKnocks=0;
+resize();
+requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
