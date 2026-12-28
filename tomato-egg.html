@@ -1,0 +1,3237 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,minimum-scale=1.0,user-scalable=no,viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
+<meta name="theme-color" content="#241a15">
+<title>今天做点什么</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box;}
+html,body{width:100%;height:100%;overflow:hidden;background:#241a15;touch-action:none;
+-webkit-user-select:none;-moz-user-select:none;-ms-user-select:none;user-select:none;
+-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;overscroll-behavior:none;}
+#cv{position:absolute;left:0;top:0;display:block;touch-action:none;}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<script>
+(function(){
+'use strict';
+
+var cv = document.getElementById('cv');
+var ctx = cv.getContext('2d');
+var W = 720, H = 1280, DPR = 1, SCALE = 1;
+var PI = Math.PI, TAU = Math.PI * 2;
+var FONT = '"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Heiti SC",sans-serif';
+
+function clamp(v, a, b){ return v < a ? a : (v > b ? b : v); }
+function lerp(a, b, t){ return a + (b - a) * t; }
+function rnd(a, b){ return a + Math.random() * (b - a); }
+function rint(a, b){ return Math.floor(a + Math.random() * (b - a + 1)); }
+function dist2(ax, ay, bx, by){ var dx = ax - bx, dy = ay - by; return Math.sqrt(dx * dx + dy * dy); }
+function tf(){ return (window.performance && window.performance.now) ? window.performance.now() : Date.now(); }
+function rr(c, x, y, w, h, r){
+  if (r > w / 2) r = w / 2;
+  if (r > h / 2) r = h / 2;
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.lineTo(x + w - r, y); c.quadraticCurveTo(x + w, y, x + w, y + r);
+  c.lineTo(x + w, y + h - r); c.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  c.lineTo(x + r, y + h); c.quadraticCurveTo(x, y + h, x, y + h - r);
+  c.lineTo(x, y + r); c.quadraticCurveTo(x, y, x + r, y);
+  c.closePath();
+}
+function setFont(sz, weight){
+  ctx.font = (weight ? weight + ' ' : '') + sz + 'px ' + FONT;
+}
+function tx(s, x, y, sz, color, align, weight){
+  setFont(sz, weight || '');
+  ctx.fillStyle = color;
+  ctx.textAlign = align || 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(s, x, y);
+}
+
+/* ============ 存档 ============ */
+var SKEY = 'kitchen_game_save_v4';
+var save = { xp: 0, dishes: {}, box: [], streak: 0, done: 0, spice: false, total: 0 };
+function loadSave(){
+  try {
+    var s = localStorage.getItem(SKEY);
+    if (s) {
+      var o = JSON.parse(s);
+      for (var kk in o) { if (o.hasOwnProperty(kk)) save[kk] = o[kk]; }
+    }
+  } catch (e) {}
+  if (!save.dishes) save.dishes = {};
+  if (!save.box) save.box = [];
+}
+function writeSave(){
+  try { localStorage.setItem(SKEY, JSON.stringify(save)); } catch (e) {}
+}
+var LEVELS = [
+  { xp: 0, name: '新手' },
+  { xp: 120, name: '家常' },
+  { xp: 320, name: '掌勺' },
+  { xp: 700, name: '大厨' },
+  { xp: 1400, name: '宗师' }
+];
+function levelInfo(){
+  var i = 0, j;
+  for (j = 0; j < LEVELS.length; j++) { if (save.xp >= LEVELS[j].xp) i = j; }
+  var nxt = LEVELS[i + 1];
+  return {
+    idx: i, name: LEVELS[i].name,
+    cur: LEVELS[i].xp,
+    next: nxt ? nxt.xp : LEVELS[i].xp,
+    max: !nxt
+  };
+}
+
+/* ============ 数据：三道菜 ============ */
+var DISHES = [
+  {
+    id: 'egg', name: '番茄炒蛋', stars: 1, tag: '新手',
+    icon: 'tomato',
+    weights: { fire: 0.25, season: 0.25, cut: 0.08, stir: 0.22, look: 0.20 },
+    props: ['oil', 'egg', 'tomato', 'salt', 'scallion'],
+    stirNeed: 3,
+    foodColor: '#E8A03A',
+    steps: [
+      { t: 'ignite', n: '开火' },
+      { t: 'pour', prop: 'oil', need: 4, n: '倒油' },
+      { t: 'crack', prop: 'egg', n: '敲蛋' },
+      { t: 'cut', prop: 'tomato', cuts: 3, toPot: true, n: '切番茄' },
+      { t: 'stir', n: '翻炒' },
+      { t: 'shake', prop: 'salt', n: '撒盐' },
+      { t: 'sprinkle', prop: 'scallion', n: '葱花' },
+      { t: 'serve', n: '出锅' }
+    ],
+    tips: [
+      '蛋液里加一小勺清水，炒出来更嫩更蓬。',
+      '番茄先划十字烫一下去皮，汤汁更浓不塞牙。',
+      '油温六成热再下蛋液，蛋才会一下子鼓起来。',
+      '番茄先炒出红汁，再把鸡蛋回锅，味道才融在一起。',
+      '盐要最后放，早放鸡蛋会出水变老。'
+    ]
+  },
+  {
+    id: 'potato', name: '青椒土豆丝', stars: 2, tag: '要刀工',
+    icon: 'potato',
+    weights: { fire: 0.18, season: 0.18, cut: 0.34, stir: 0.15, look: 0.15 },
+    props: ['potato', 'pepper', 'oil', 'salt', 'knife'],
+    stirNeed: 4,
+    foodColor: '#EED97A',
+    steps: [
+      { t: 'ignite', n: '开火' },
+      { t: 'peel', prop: 'potato', trips: 3, n: '削皮' },
+      { t: 'cut', prop: 'potato', cuts: 4, n: '切片' },
+      { t: 'shred', prop: 'potato', trips: 6, n: '切丝' },
+      { t: 'soak', prop: 'potato', dur: 1.0, n: '泡水' },
+      { t: 'pour', prop: 'oil', need: 4, n: '热油' },
+      { t: 'addToPot', prop: 'potato', n: '下锅' },
+      { t: 'stir', n: '翻炒' },
+      { t: 'shake', prop: 'salt', n: '撒盐' },
+      { t: 'serve', n: '出锅' }
+    ],
+    tips: [
+      '土豆丝切好先泡水，冲掉表面淀粉才会脆。',
+      '泡水时滴几滴白醋，土豆丝更白更爽口。',
+      '切丝前先把土豆切成薄片，片越薄丝越匀。',
+      '下锅前一定沥干水，不然油会炸得到处都是。',
+      '全程大火快炒，断生就出锅，炒久了就发面。'
+    ]
+  },
+  {
+    id: 'chicken', name: '可乐鸡翅', stars: 3, tag: '要耐心',
+    icon: 'chicken',
+    weights: { fire: 0.40, season: 0.18, cut: 0.10, stir: 0.14, look: 0.18 },
+    props: ['chicken', 'knife', 'oil', 'cola', 'salt'],
+    stirNeed: 2,
+    foodColor: '#9A5A2A',
+    steps: [
+      { t: 'ignite', n: '开火' },
+      { t: 'cut', prop: 'chicken', cuts: 2, n: '改刀' },
+      { t: 'pour', prop: 'oil', need: 4, n: '倒油' },
+      { t: 'addToPot', prop: 'chicken', n: '下锅' },
+      { t: 'fry', flips: 2, n: '煎/翻面' },
+      { t: 'pour', prop: 'cola', need: 10, n: '倒可乐' },
+      { t: 'reduce', dur: 8, n: '收汁' },
+      { t: 'serve', n: '出锅' }
+    ],
+    tips: [
+      '鸡翅两面各划两刀，入味快也熟得匀。',
+      '冷锅冷油下鸡翅，皮不容易破也不粘锅。',
+      '煎的时候别急着翻，等它自己脱锅再动。',
+      '可乐要选含糖原味，无糖的收不出亮汁。',
+      '收汁时火别太大，糖分很容易糊底发苦。'
+    ]
+  }
+];
+function getDish(id){
+  for (var i = 0; i < DISHES.length; i++) { if (DISHES[i].id === id) return DISHES[i]; }
+  return DISHES[0];
+}
+
+/* ============ 数据：道具 ============ */
+var PROP_META = {
+  oil: { kind: 'bottle', hw: 30, hh: 50, cap: true, color: '#E9B44C' },
+  cola: { kind: 'bottle', hw: 30, hh: 52, cap: true, color: '#5A2A16' },
+  salt: { kind: 'jar', hw: 27, hh: 42, cap: true, color: '#F2F4F7' },
+  egg: { kind: 'bowl', hw: 36, hh: 30, cap: false },
+  tomato: { kind: 'veg', hw: 34, hh: 30, cap: false },
+  pepper: { kind: 'veg', hw: 30, hh: 40, cap: false },
+  scallion: { kind: 'veg', hw: 28, hh: 42, cap: false },
+  potato: { kind: 'veg', hw: 36, hh: 26, cap: false },
+  chicken: { kind: 'veg', hw: 40, hh: 26, cap: false },
+  knife: { kind: 'tool', hw: 14, hh: 46, cap: false }
+};
+
+/* ============ 数据：盲盒 ============ */
+var BOX_ITEMS = [
+  { id: 'whisk', n: '打蛋器', d: '转得比你手快，不过洗完还是你洗。' },
+  { id: 'spat', n: '木锅铲', d: '锅的终身伴侣，铲起一勺人间烟火。' },
+  { id: 'thermo', n: '厨房温度计', d: '从此不用把手悬在锅上猜温度。' },
+  { id: 'towel', n: '抹布', d: '全场最忙的配角，永远是湿的。' },
+  { id: 'clip', n: '封口夹', d: '拯救了半袋没吃完的薯片。' },
+  { id: 'bowl', n: '搪瓷碗', d: '磕一下会响，妈妈的同款。' },
+  { id: 'oilcan', n: '细嘴油壶', d: '从此倒油不靠玄学。' },
+  { id: 'chop', n: '菜刀', d: '切菜如切豆腐，前提是刀要快。' },
+  { id: 'timer', n: '小计时器', d: '比手机闹钟短一点，刚好够收汁。' },
+  { id: 'glove', n: '隔热手套', d: '烤箱面前最后的尊严。' },
+  { id: 'jar', n: '玻璃调料罐', d: '盐糖味精分开装，别再加错了。' },
+  { id: 'apron', n: '碎花围裙', d: '穿上它，你就是这个厨房的王。' }
+];
+
+/* ============ 数据：通用贴士 ============ */
+var GENERAL_TIPS = [
+  '热锅凉油，肉不容易粘锅。',
+  '炒青菜要大火，锅气足才香。',
+  '盐晚放，醋早放。',
+  '焯水时加姜片和料酒，去腥最有效。',
+  '蒜末分两次放，一半爆香，一半出锅前提味。',
+  '勾芡前先关小火，淀粉才不结块。',
+  '油温七成热，筷子插进去会冒小泡。',
+  '炖肉要加热水，冷水会让肉变柴。',
+  '刀要锋利，钝刀才更容易切到手。',
+  '尝味道用干净勺子，别用炒菜的铲子。',
+  '食材下锅前用厨房纸吸干水，煎的时候不炸油。',
+  '冰箱拿出来的肉先回温再下锅，受热才均匀。'
+];
+
+/* ============ 数据：猫语 ============ */
+var CAT_LINES = {
+  ignite: '火苗起来了',
+  oilMuch: '油有点多啊',
+  eggOnce: '再敲一下嘛',
+  burn: '糊了糊了！',
+  serve: '闻着挺香',
+  idle: '动一动呀～',
+  dorm: '这电磁炉真难用',
+  capClosed: '盖子还没开呢',
+  hurry: '急什么呀，再等等',
+  flip: '该翻面啦',
+  nice: '这手感，可以啊',
+  cutBad: '切得歪歪扭扭的'
+};
+
+/* ============ 音频 ============ */
+var AC = null, MASTER = null, NBUF = null;
+function initAudio(){
+  if (AC) { try { if (AC.state === 'suspended') AC.resume(); } catch (e) {} return; }
+  try {
+    var ACtl = window.AudioContext || window.webkitAudioContext;
+    if (!ACtl) return;
+    AC = new ACtl();
+    MASTER = AC.createGain();
+    MASTER.gain.value = 0.38;
+    MASTER.connect(AC.destination);
+  } catch (e) { AC = null; }
+}
+function getNoise(){
+  if (NBUF) return NBUF;
+  var len = Math.floor(AC.sampleRate * 0.6);
+  NBUF = AC.createBuffer(1, len, AC.sampleRate);
+  var d = NBUF.getChannelData(0);
+  for (var i = 0; i < len; i++) { d[i] = Math.random() * 2 - 1; }
+  return NBUF;
+}
+function tone(freq, dur, type, vol, slideTo, delay){
+  if (!AC) return;
+  try {
+    var t0 = AC.currentTime + (delay || 0);
+    var o = AC.createOscillator(), g = AC.createGain();
+    o.type = type || 'sine';
+    o.frequency.setValueAtTime(freq, t0);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(20, slideTo), t0 + dur);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(Math.max(0.001, vol), t0 + Math.min(0.02, dur * 0.3));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(MASTER);
+    o.start(t0); o.stop(t0 + dur + 0.04);
+  } catch (e) {}
+}
+function noiseHit(dur, vol, freq, q, type, delay){
+  if (!AC) return;
+  try {
+    var t0 = AC.currentTime + (delay || 0);
+    var s = AC.createBufferSource();
+    s.buffer = getNoise();
+    var f = AC.createBiquadFilter();
+    f.type = type || 'bandpass';
+    f.frequency.setValueAtTime(freq || 1200, t0);
+    f.Q.value = q || 1;
+    var g = AC.createGain();
+    g.gain.setValueAtTime(vol || 0.15, t0);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    s.connect(f); f.connect(g); g.connect(MASTER);
+    s.start(t0); s.stop(t0 + dur + 0.02);
+  } catch (e) {}
+}
+function sfx(name){
+  if (!AC) return;
+  switch (name) {
+    case 'ignite':
+      noiseHit(0.3, 0.16, 800, 0.7, 'bandpass');
+      tone(180, 0.35, 'sine', 0.1, 430);
+      break;
+    case 'off':
+      tone(320, 0.22, 'sine', 0.08, 110);
+      break;
+    case 'open':
+      tone(920, 0.11, 'sine', 0.22, 250);
+      noiseHit(0.05, 0.08, 2400, 1);
+      break;
+    case 'close':
+      noiseHit(0.05, 0.1, 3200, 2);
+      tone(1500, 0.04, 'square', 0.05, 900);
+      break;
+    case 'pour':
+      noiseHit(0.13, 0.05, 620, 0.6, 'lowpass');
+      break;
+    case 'sizzle':
+      noiseHit(0.3, 0.06, 2800, 0.4, 'highpass');
+      break;
+    case 'crack':
+      noiseHit(0.06, 0.24, 3200, 1.2);
+      tone(1900, 0.05, 'square', 0.08, 700);
+      break;
+    case 'egg':
+      noiseHit(0.24, 0.18, 780, 0.5, 'lowpass');
+      tone(170, 0.16, 'sine', 0.14, 60);
+      break;
+    case 'cut':
+      noiseHit(0.05, 0.18, 2300, 1.6);
+      tone(2500, 0.03, 'square', 0.04, 1200);
+      break;
+    case 'stir':
+      noiseHit(0.18, 0.08, 1500, 0.5, 'bandpass');
+      break;
+    case 'flip':
+      noiseHit(0.28, 0.1, 560, 0.4, 'lowpass');
+      tone(300, 0.2, 'sine', 0.07, 130);
+      break;
+    case 'salt':
+      noiseHit(0.04, 0.05, 6200, 3, 'highpass');
+      break;
+    case 'serve':
+      tone(660, 0.4, 'sine', 0.16);
+      tone(880, 0.5, 'sine', 0.1, 0, 0.07);
+      tone(1100, 0.5, 'sine', 0.07, 0, 0.13);
+      break;
+    case 'box':
+      tone(523, 0.18, 'triangle', 0.14, 0);
+      tone(659, 0.18, 'triangle', 0.14, 0, 0.09);
+      tone(784, 0.18, 'triangle', 0.14, 0, 0.18);
+      tone(1046, 0.4, 'triangle', 0.12, 0, 0.27);
+      break;
+    case 'level':
+      tone(392, 0.2, 'sine', 0.14);
+      tone(523, 0.2, 'sine', 0.14, 0, 0.1);
+      tone(659, 0.2, 'sine', 0.14, 0, 0.2);
+      tone(784, 0.5, 'sine', 0.12, 0, 0.3);
+      break;
+    case 'bad':
+      tone(180, 0.22, 'sawtooth', 0.08, 90);
+      break;
+    case 'tap':
+      tone(1200, 0.05, 'square', 0.05, 800);
+      break;
+    default:
+      break;
+  }
+}
+function vib(ms){
+  try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) {}
+}
+
+/* ============ 画布 & 布局 ============ */
+function resizeCanvas(){
+  var iw = window.innerWidth, ih = window.innerHeight;
+  var h = 720 * ih / iw;
+  if (h < 1180) h = 1180;
+  if (h > 1900) h = 1900;
+  H = h;
+  DPR = Math.min(2, window.devicePixelRatio || 1);
+  SCALE = Math.min(iw / W, ih / H);
+  cv.width = Math.round(W * DPR);
+  cv.height = Math.round(H * DPR);
+  cv.style.width = Math.round(W * SCALE) + 'px';
+  cv.style.height = Math.round(H * SCALE) + 'px';
+  cv.style.left = Math.round((iw - W * SCALE) / 2) + 'px';
+  cv.style.top = Math.round((ih - H * SCALE) / 2) + 'px';
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  doLayout();
+}
+
+var L = {};
+function doLayout(){
+  L.hudH = 92;
+  L.stripY = 92;
+  L.stripH = 48;
+  L.shelfY = 150 + (H - 150) * 0.245;
+  L.counterTop = L.shelfY + 26;
+  L.wokCX = 452;
+  L.wokCY = L.shelfY + (H - L.shelfY) * 0.30;
+  L.wokR = 116;
+  L.boardCX = 156; L.boardCY = L.wokCY - 26; L.boardW = 218; L.boardH = 88;
+  L.basinCX = 158; L.basinCY = L.wokCY + 126; L.basinW = 198; L.basinH = 62;
+  L.knobY = L.wokCY + 152;
+  L.knobX = 566; L.knobX2 = 646;
+  L.hintY = H - 198;
+  L.serveX = 466; L.serveY = H - 74;
+  L.catX = 70; L.catY = H - 60;
+  L.slotY = L.shelfY;
+  L.slot = [];
+  var i, sw = 112, x0 = 24;
+  for (i = 0; i < 6; i++) { L.slot.push({ x: x0 + sw * i + sw / 2, y: L.shelfY }); }
+}
+
+/* ============ 全局状态 ============ */
+var G = {
+  screen: 'title',
+  diffOpen: false,
+  diffDish: null,
+  place: 'home',
+  t: 0,
+  lastT: 0,
+  idle: 0,
+  result: null,
+  boxOpen: null,
+  hoverBtn: -1,
+  cardPulse: 0
+};
+
+var k = null;
+
+function newProp(id, slotIndex){
+  var m = PROP_META[id];
+  var sl = L.slot[slotIndex];
+  return {
+    id: id, kind: m.kind, hw: m.hw, hh: m.hh, hasCap: m.cap,
+    x: sl.x, y: sl.y - m.hh, hx: sl.x, hy: sl.y - m.hh,
+    slot: slotIndex,
+    opened: false, held: false, onBoard: false, inBasin: false, gone: false,
+    ret: 0, retFromX: 0, retFromY: 0,
+    rubAcc: 0, passDir: 0, passT: 0, passN: 0, tripN: 0,
+    crack: 0, lastKnock: 0, dAcc: 0,
+    pressX: 0, pressY: 0, prevY: 0, pressT: 0, begun: false, warned: false, follow: false,
+    tilt: 0, pourAmt: 0, shakeT: 0, popT: 0, lift: 0, peeled: false,
+    cutMark: 0
+  };
+}
+
+function buildProps(dish){
+  k.props = [];
+  var i;
+  for (i = 0; i < dish.props.length; i++) {
+    k.props.push(newProp(dish.props[i], i));
+  }
+}
+function findProp(id){
+  for (var i = 0; i < k.props.length; i++) { if (k.props[i].id === id) return k.props[i]; }
+  return null;
+}
+function propAt(x, y){
+  for (var i = k.props.length - 1; i >= 0; i--) {
+    var p = k.props[i];
+    if (p.gone) continue;
+    var pad = 16;
+    if (x > p.x - p.hw - pad && x < p.x + p.hw + pad && y > p.y - p.hh - pad && y < p.y + p.hh + pad) return p;
+  }
+  return null;
+}
+
+function startCook(dishId, diff){
+  var dish = getDish(dishId);
+  k = {
+    dish: dish, diff: diff, place: G.place,
+    steps: [], si: 0,
+    temp: 22, target: 22, flame: false, knobA: 0,
+    oil: 0, salt: 0, scallion: 0, cola: 0,
+    burn: 0, cook: false, time: 0, cuts: 0, cutBad: 0,
+    stir: 0, stirAcc: 0, lastAng: 0, angDir: 0, stirT: 0,
+    flips: 0, sideT: 0, sideReady: false, flipBad: 0,
+    reduceT: 0,
+    winMul: (diff === 'easy' ? 1.4 : (diff === 'hard' ? 0.75 : 1.0)),
+    burnMul: (diff === 'hard' ? 1.5 : 1.0),
+    stepProg: 0,
+    panTilt: 0, panVel: 0, panAcc: 0, foodJump: 0, foodJumpV: 0,
+    serveReady: false, done: false,
+    smokeAcc: 0, sizzleT: 0,
+    wobbleT: 0, wobble: 0,
+    stepFlash: 0, badFlash: 0,
+    ghostPulse: 0,
+    potItems: [], stirActive: false, shakeN: 0, soakT: 0,
+    burnWarned: false, passN: 0, passT: 0
+  };
+  var i;
+  for (i = 0; i < dish.steps.length; i++) {
+    var s = dish.steps[i];
+    k.steps.push({ t: s.t, n: s.n, prop: s.prop, cuts: s.cuts, trips: s.trips, dur: s.dur, need: s.need, flips: s.flips, toPot: s.toPot, p: 0, done: false });
+  }
+  buildProps(dish);
+  G.result = null;
+  G.boxOpen = null;
+  G.screen = 'cook';
+  G.idle = 0;
+  G.diffOpen = false;
+  G.diffDish = null;
+  particles.length = 0;
+  floats.length = 0;
+  catSay(dish.id === 'chicken' ? '慢慢来，别急' : '先开火吧', 2.4);
+}
+
+function curStep(){
+  if (!k) return null;
+  if (k.si >= k.steps.length) return null;
+  return k.steps[k.si];
+}
+function stepDone(){
+  var s = curStep();
+  if (!s) return;
+  s.done = true;
+  k.si++;
+  k.stepProg = 0;
+  k.stepFlash = 0.5;
+  var nxt = curStep();
+  if (nxt) {
+    if (nxt.t === 'serve') { k.serveReady = true; sfx('serve'); }
+    if (nxt.t === 'stir') { k.stirAcc = 0; k.lastAng = 0; }
+  }
+  if (k.si >= k.steps.length) k.serveReady = true;
+}
+
+/* ============ 粒子 / 飘字 ============ */
+var particles = [];
+var floats = [];
+function addP(x, y, n, color, spd, size, grav, life){
+  for (var i = 0; i < n; i++) {
+    var a = rnd(0, TAU), v = rnd(spd * 0.3, spd);
+    particles.push({
+      x: x + rnd(-8, 8), y: y + rnd(-8, 8),
+      vx: Math.cos(a) * v, vy: Math.sin(a) * v - rnd(0, spd * 0.5),
+      life: life || rnd(0.5, 1.1), max: life || 1.1,
+      c: color, s: size || rnd(2, 5), g: grav === undefined ? 420 : grav,
+      smoke: false
+    });
+  }
+}
+function addSmoke(x, y, n, dark){
+  for (var i = 0; i < n; i++) {
+    particles.push({
+      x: x + rnd(-40, 40), y: y + rnd(-14, 10),
+      vx: rnd(-16, 16), vy: rnd(-52, -22),
+      life: rnd(1.2, 2.4), max: 2.4,
+      c: dark ? 'rgba(120,110,100,' : 'rgba(210,205,200,',
+      s: rnd(9, 20), g: -14, smoke: true, rot: rnd(0, TAU)
+    });
+  }
+}
+function addFloat(x, y, s, color, size){
+  floats.push({ x: x, y: y, s: s, c: color || '#fff', sz: size || 26, life: 1.0, max: 1.0, vy: -46 });
+}
+function updateParticles(dt){
+  var i, p;
+  for (i = particles.length - 1; i >= 0; i--) {
+    p = particles[i];
+    p.life -= dt;
+    if (p.life <= 0) { particles.splice(i, 1); continue; }
+    p.x += p.vx * dt; p.y += p.vy * dt;
+    p.vy += p.g * dt;
+    if (p.smoke) { p.s *= 1 + dt * 0.7; p.vx *= 0.99; }
+    else { p.vx *= 0.985; }
+  }
+  for (i = floats.length - 1; i >= 0; i--) {
+    var f = floats[i];
+    f.life -= dt;
+    if (f.life <= 0) { floats.splice(i, 1); continue; }
+    f.y += f.vy * dt;
+    f.vy *= 0.94;
+  }
+}
+
+/* ============ 震屏 / 气泡 ============ */
+var shakeT = 0, shakeMag = 0;
+function shake(mag, dur){ shakeMag = mag; shakeT = dur || 0.25; }
+var bubble = { s: '', life: 0 };
+function catSay(s, dur){ bubble.s = s; bubble.life = dur || 2.5; }
+
+var toast = { s: '', life: 0 };
+function showToast(s){ toast.s = s; toast.life = 2.2; }
+
+/* ============ 场景绘制 ============ */
+function drawWall(){
+  var g = ctx.createLinearGradient(0, 0, 0, L.counterTop + 40);
+  g.addColorStop(0, '#F8EBD6');
+  g.addColorStop(0.55, '#F0DCC0');
+  g.addColorStop(1, '#E4CDAC');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, L.counterTop + 60);
+  // 瓷砖纹理（台面上方的墙面砖）
+  var top = L.shelfY - 210, bot = L.shelfY + 20, x, y;
+  ctx.strokeStyle = 'rgba(190,160,128,0.30)';
+  ctx.lineWidth = 1;
+  for (y = top; y < bot; y += 46) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+  }
+  for (x = 0; x < W + 60; x += 60) {
+    var off = (Math.floor((x) / 60) % 2) ? 23 : 0;
+    for (y = top + off; y < bot; y += 92) {
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x, Math.min(y + 46, bot)); ctx.stroke();
+    }
+  }
+  // 墙面底部阴影
+  var g2 = ctx.createLinearGradient(0, L.shelfY - 40, 0, L.shelfY + 30);
+  g2.addColorStop(0, 'rgba(120,90,60,0)');
+  g2.addColorStop(1, 'rgba(120,90,60,0.16)');
+  ctx.fillStyle = g2;
+  ctx.fillRect(0, L.shelfY - 40, W, 70);
+}
+
+function windowRect(){
+  return { x: 440, y: Math.max(150, L.shelfY - 282), w: 238, h: 146 };
+}
+function drawWindow(){
+  var wr = windowRect();
+  var wx = wr.x, wy = wr.y, ww = wr.w, wh = wr.h;
+  ctx.save();
+  // 窗框
+  ctx.fillStyle = 'rgba(120,90,60,0.18)';
+  rr(ctx, wx - 9, wy - 9, ww + 18, wh + 18, 12); ctx.fill();
+  ctx.fillStyle = '#FBF3E4';
+  rr(ctx, wx - 10, wy - 10, ww + 20, wh + 20, 11); ctx.fill();
+  // 天空
+  var g = ctx.createLinearGradient(0, wy, 0, wy + wh);
+  g.addColorStop(0, '#CDE9F2');
+  g.addColorStop(0.6, '#E4F4F8');
+  g.addColorStop(1, '#F6F1E2');
+  ctx.fillStyle = g;
+  rr(ctx, wx, wy, ww, wh, 6); ctx.fill();
+  ctx.save();
+  rr(ctx, wx, wy, ww, wh, 6); ctx.clip();
+  // 远处的屋顶
+  ctx.fillStyle = 'rgba(180,170,150,0.5)';
+  ctx.beginPath();
+  ctx.moveTo(wx, wy + wh * 0.74);
+  ctx.lineTo(wx + 50, wy + wh * 0.58);
+  ctx.lineTo(wx + 96, wy + wh * 0.74);
+  ctx.lineTo(wx + 150, wy + wh * 0.64);
+  ctx.lineTo(wx + 200, wy + wh * 0.76);
+  ctx.lineTo(wx + ww, wy + wh * 0.68);
+  ctx.lineTo(wx + ww, wy + wh);
+  ctx.lineTo(wx, wy + wh);
+  ctx.closePath(); ctx.fill();
+  // 光晕
+  var gg = ctx.createRadialGradient(wx + ww * 0.7, wy + wh * 0.25, 6, wx + ww * 0.7, wy + wh * 0.25, wh);
+  gg.addColorStop(0, 'rgba(255,252,235,0.9)');
+  gg.addColorStop(1, 'rgba(255,252,235,0)');
+  ctx.fillStyle = gg;
+  ctx.fillRect(wx, wy, ww, wh);
+  ctx.restore();
+  // 窗格
+  ctx.strokeStyle = '#FBF3E4';
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.moveTo(wx + ww / 2, wy); ctx.lineTo(wx + ww / 2, wy + wh);
+  ctx.moveTo(wx, wy + wh * 0.5); ctx.lineTo(wx + ww, wy + wh * 0.5);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(160,140,110,0.35)';
+  ctx.lineWidth = 1.5;
+  rr(ctx, wx, wy, ww, wh, 6); ctx.stroke();
+  // 窗台
+  ctx.fillStyle = '#EBDCC4';
+  rr(ctx, wx - 16, wy + wh + 8, ww + 32, 12, 6); ctx.fill();
+  ctx.restore();
+}
+
+function drawLightBand(){
+  var wr = windowRect();
+  var wx = wr.x + wr.w / 2, wy = wr.y + wr.h / 2;
+  ctx.save();
+  ctx.translate(wx, wy);
+  ctx.rotate(0.52);
+  var g = ctx.createLinearGradient(-150, 0, 190, 0);
+  g.addColorStop(0, 'rgba(255,248,222,0)');
+  g.addColorStop(0.42, 'rgba(255,248,222,0.20)');
+  g.addColorStop(0.58, 'rgba(255,248,222,0.20)');
+  g.addColorStop(1, 'rgba(255,248,222,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(-150, -1100, 340, 2400);
+  ctx.restore();
+}
+
+function drawRail(){
+  var ry = L.shelfY - 236, x0 = 42, x1 = 402;
+  ctx.save();
+  ctx.strokeStyle = '#B4A18A';
+  ctx.lineWidth = 7;
+  ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(x0, ry); ctx.lineTo(x1, ry); ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+  ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(x0, ry - 2.5); ctx.lineTo(x1, ry - 2.5); ctx.stroke();
+  // 挂钩 + 厨具
+  var items = [
+    { x: 86, h: 62, type: 'spat' },
+    { x: 152, h: 74, type: 'ladle' },
+    { x: 218, h: 58, type: 'whisk' },
+    { x: 292, h: 66, type: 'spat2' },
+    { x: 356, h: 52, type: 'towel' }
+  ];
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i];
+    ctx.strokeStyle = '#9C8A73'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.arc(it.x, ry + 5, 6, PI * 0.1, PI * 0.9, true); ctx.stroke();
+    var top = ry + 8;
+    if (it.type === 'spat' || it.type === 'spat2') {
+      ctx.strokeStyle = '#8A6A48'; ctx.lineWidth = 6;
+      ctx.beginPath(); ctx.moveTo(it.x, top); ctx.lineTo(it.x, top + it.h - 22); ctx.stroke();
+      ctx.fillStyle = it.type === 'spat' ? '#B98650' : '#8E9AA5';
+      rr(ctx, it.x - 13, top + it.h - 24, 26, 26, 8); ctx.fill();
+    } else if (it.type === 'ladle') {
+      ctx.strokeStyle = '#8E9AA5'; ctx.lineWidth = 5;
+      ctx.beginPath(); ctx.moveTo(it.x, top); ctx.lineTo(it.x, top + it.h - 16); ctx.stroke();
+      ctx.beginPath(); ctx.arc(it.x, top + it.h - 6, 17, 0, PI); ctx.fillStyle = '#9AA6B1'; ctx.fill();
+    } else if (it.type === 'whisk') {
+      ctx.strokeStyle = '#A7B2BC'; ctx.lineWidth = 3;
+      for (var j = -3; j <= 3; j++) {
+        ctx.beginPath();
+        ctx.moveTo(it.x, top);
+        ctx.quadraticCurveTo(it.x + j * 7, top + it.h * 0.7, it.x + j * 4, top + it.h);
+        ctx.stroke();
+      }
+    } else {
+      ctx.fillStyle = '#D9C7A6';
+      rr(ctx, it.x - 12, top, 24, it.h, 6); ctx.fill();
+      ctx.fillStyle = 'rgba(180,150,110,0.5)';
+      rr(ctx, it.x - 12, top + it.h * 0.5, 24, 6, 0); ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+function drawShelf(){
+  var y = L.shelfY, i;
+  // 背板
+  ctx.fillStyle = 'rgba(198,166,128,0.30)';
+  ctx.fillRect(10, y - 96, W - 20, 96);
+  // 隔板
+  var g = ctx.createLinearGradient(0, y, 0, y + 24);
+  g.addColorStop(0, '#D8A56A');
+  g.addColorStop(0.34, '#C08A52');
+  g.addColorStop(1, '#8E5C2E');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, y, W, 24);
+  ctx.fillStyle = 'rgba(255,235,200,0.75)';
+  ctx.fillRect(0, y, W, 3);
+  ctx.fillStyle = 'rgba(60,30,10,0.35)';
+  ctx.fillRect(0, y + 24, W, 5);
+  // 分隔
+  ctx.strokeStyle = 'rgba(120,80,45,0.35)';
+  ctx.lineWidth = 2;
+  for (i = 1; i < 6; i++) {
+    var x = 24 + 112 * i;
+    ctx.beginPath(); ctx.moveTo(x, y - 96); ctx.lineTo(x, y); ctx.stroke();
+  }
+  // 台面（木质）
+  var y2 = y + 29;
+  var g2 = ctx.createLinearGradient(0, y2, 0, H);
+  g2.addColorStop(0, '#C9975C');
+  g2.addColorStop(0.25, '#B9834A');
+  g2.addColorStop(1, '#7E4E24');
+  ctx.fillStyle = g2;
+  ctx.fillRect(0, y2, W, H - y2);
+  // 木纹
+  ctx.save();
+  ctx.strokeStyle = 'rgba(90,55,25,0.16)';
+  ctx.lineWidth = 2;
+  for (i = 0; i < 14; i++) {
+    var yy = y2 + 40 + i * 52 + (i % 3) * 9;
+    if (yy > H) break;
+    ctx.beginPath();
+    ctx.moveTo(0, yy);
+    ctx.bezierCurveTo(180, yy - 8, 420, yy + 10, W, yy - 4);
+    ctx.stroke();
+  }
+  ctx.restore();
+  // 台面前沿高光
+  ctx.fillStyle = 'rgba(255,225,180,0.5)';
+  ctx.fillRect(0, y2, W, 4);
+  ctx.fillStyle = 'rgba(70,40,15,0.20)';
+  ctx.fillRect(0, y2 + 4, W, 10);
+}
+
+function drawStove(){
+  var cx = L.wokCX, cy = L.wokCY;
+  if (G.place === 'home') {
+    var g = ctx.createLinearGradient(0, cy - 118, 0, cy + 128);
+    g.addColorStop(0, '#4B4643');
+    g.addColorStop(0.5, '#3A3532');
+    g.addColorStop(1, '#282422');
+    ctx.fillStyle = g;
+    rr(ctx, cx - 150, cy - 112, 300, 240, 18); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.10)'; ctx.lineWidth = 2;
+    rr(ctx, cx - 146, cy - 108, 292, 232, 16); ctx.stroke();
+    // 副灶
+    ctx.fillStyle = '#241F1D';
+    ctx.beginPath(); ctx.ellipse(cx + 104, cy + 4, 52, 20, 0, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(150,140,130,0.45)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.ellipse(cx + 104, cy + 4, 52, 20, 0, 0, TAU); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(cx + 104, cy + 4, 32, 12, 0, 0, TAU); ctx.stroke();
+    // 主灶圈
+    ctx.fillStyle = '#1E1A18';
+    ctx.beginPath(); ctx.ellipse(cx, cy + 6, 106, 40, 0, 0, TAU); ctx.fill();
+    ctx.strokeStyle = 'rgba(170,160,150,0.35)'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.ellipse(cx, cy + 6, 106, 40, 0, 0, TAU); ctx.stroke();
+  } else {
+    var g2 = ctx.createLinearGradient(0, cy - 110, 0, cy + 120);
+    g2.addColorStop(0, '#5A5654');
+    g2.addColorStop(1, '#2C2A29');
+    ctx.fillStyle = g2;
+    rr(ctx, cx - 140, cy - 104, 250, 220, 22); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)'; ctx.lineWidth = 2;
+    rr(ctx, cx - 134, cy - 98, 238, 208, 20); ctx.stroke();
+    ctx.strokeStyle = 'rgba(220,220,220,0.35)'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.ellipse(cx - 15, cy + 6, 100, 38, 0, 0, TAU); ctx.stroke();
+    ctx.strokeStyle = 'rgba(220,220,220,0.18)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.ellipse(cx - 15, cy + 6, 84, 32, 0, 0, TAU); ctx.stroke();
+  }
+}
+
+function drawWok(){
+  var cx = L.wokCX, cy = L.wokCY, r = L.wokR;
+  var tilt = k ? k.panTilt : 0;
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(tilt);
+  ctx.translate(-cx, -cy);
+
+  // 锅体投影
+  ctx.fillStyle = 'rgba(40,20,5,0.30)';
+  ctx.beginPath(); ctx.ellipse(cx + 6, cy + r * 0.78, r * 0.94, 22, 0, 0, TAU); ctx.fill();
+
+  // 锅外壁
+  var g = ctx.createLinearGradient(0, cy - 20, 0, cy + r * 0.8);
+  g.addColorStop(0, '#3A322C');
+  g.addColorStop(0.45, '#262019');
+  g.addColorStop(1, '#14100D');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(cx - r, cy);
+  ctx.bezierCurveTo(cx - r + 6, cy + r * 0.55, cx - r * 0.55, cy + r * 0.78, cx, cy + r * 0.80);
+  ctx.bezierCurveTo(cx + r * 0.55, cy + r * 0.78, cx + r - 6, cy + r * 0.55, cx + r, cy);
+  ctx.closePath();
+  ctx.fill();
+
+  // 锅柄
+  ctx.save();
+  ctx.translate(cx + r - 6, cy - 34);
+  ctx.rotate(-0.16);
+  var hg = ctx.createLinearGradient(0, -10, 0, 12);
+  hg.addColorStop(0, '#5C5248');
+  hg.addColorStop(0.4, '#3E362F');
+  hg.addColorStop(1, '#221C18');
+  ctx.fillStyle = hg;
+  rr(ctx, -6, -11, 108, 23, 11); ctx.fill();
+  ctx.fillStyle = 'rgba(255,240,210,0.22)';
+  rr(ctx, -4, -8, 100, 5, 3); ctx.fill();
+  ctx.fillStyle = '#20272B';
+  rr(ctx, 86, -13, 18, 27, 8); ctx.fill();
+  ctx.restore();
+
+  // 内壁
+  var og = ctx.createRadialGradient(cx - r * 0.25, cy - r * 0.10, r * 0.12, cx, cy + r * 0.10, r * 1.05);
+  og.addColorStop(0, '#6E5C4B');
+  og.addColorStop(0.45, '#463A30');
+  og.addColorStop(1, '#221B16');
+  ctx.fillStyle = og;
+  ctx.beginPath(); ctx.ellipse(cx, cy, r - 4, (r - 4) * 0.36, 0, 0, TAU); ctx.fill();
+
+  // 锅内食物裁剪区
+  ctx.save();
+  ctx.beginPath(); ctx.ellipse(cx, cy, r - 8, (r - 8) * 0.36, 0, 0, TAU); ctx.clip();
+  drawWokContent(cx, cy, r);
+  ctx.restore();
+
+  // 锅沿高光
+  ctx.lineWidth = 6;
+  var rim = ctx.createLinearGradient(cx - r, cy - 30, cx + r, cy + 20);
+  rim.addColorStop(0, 'rgba(255,240,215,0.85)');
+  rim.addColorStop(0.35, 'rgba(190,175,155,0.55)');
+  rim.addColorStop(0.7, 'rgba(120,110,98,0.35)');
+  rim.addColorStop(1, 'rgba(235,225,205,0.7)');
+  ctx.strokeStyle = rim;
+  ctx.beginPath(); ctx.ellipse(cx, cy, r - 2, (r - 2) * 0.36, 0, 0, TAU); ctx.stroke();
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = 'rgba(30,22,16,0.55)';
+  ctx.beginPath(); ctx.ellipse(cx, cy, r - 7, (r - 7) * 0.36, 0, 0, TAU); ctx.stroke();
+
+  // 受热辉光
+  var heat = k ? clamp((k.temp - 40) / 200, 0, 1) : 0;
+  if (heat > 0.02) {
+    ctx.save();
+    ctx.shadowColor = 'rgba(255,120,40,' + (0.95 * heat) + ')';
+    ctx.shadowBlur = 26 + 44 * heat;
+    ctx.strokeStyle = 'rgba(255,' + Math.round(150 - 40 * heat) + ',40,' + (0.55 * heat) + ')';
+    ctx.lineWidth = 7;
+    ctx.beginPath(); ctx.ellipse(cx, cy + 4, r + 2, (r + 2) * 0.40, 0, 0, TAU); ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawWokContent(cx, cy, r){
+  if (!k) return;
+  var jy = k.foodJump;
+  var t = G.t;
+  // 油
+  if (k.oil > 0.2) {
+    var oa = clamp(k.oil / 26, 0, 1);
+    var oy = cy + r * 0.10;
+    ctx.fillStyle = 'rgba(226,180,74,' + (0.30 + oa * 0.45) + ')';
+    ctx.beginPath();
+    ctx.ellipse(cx, oy, r * (0.42 + oa * 0.42), r * 0.13 * (0.7 + oa * 0.6), 0, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,244,200,' + (0.18 + oa * 0.2) + ')';
+    ctx.beginPath();
+    ctx.ellipse(cx - r * 0.16, oy - 4, r * 0.22, r * 0.05, 0, 0, TAU);
+    ctx.fill();
+  }
+  // 可乐汁
+  if (k.cola > 0.5) {
+    var ca = clamp(k.cola / 22, 0, 1);
+    var thick = clamp(k.reduceT / 8, 0, 1);
+    ctx.fillStyle = 'rgba(90,44,18,' + (0.35 + ca * 0.45) + ')';
+    ctx.beginPath();
+    ctx.ellipse(cx, cy + r * 0.12, r * (0.4 + ca * 0.45), r * 0.14, 0, 0, TAU);
+    ctx.fill();
+    if (thick > 0.35) {
+      ctx.fillStyle = 'rgba(150,80,30,' + (0.2 * (thick - 0.35)) + ')';
+      ctx.beginPath(); ctx.ellipse(cx, cy + r * 0.12, r * 0.5, r * 0.1, 0, 0, TAU); ctx.fill();
+    }
+  }
+  var i, a, rr2;
+  // 食材堆
+  var items = k.potItems || [];
+  for (i = 0; i < items.length; i++) {
+    var it = items[i];
+    var bx = cx + Math.cos(i * 2.1 + 0.4) * r * 0.34;
+    var by = cy + r * 0.06 + Math.sin(i * 1.7) * 8 - jy;
+    var col = it === 'egg' ? '#F2C13E' : (it === 'tomato' ? '#D2402F' : (it === 'potato' ? '#F0E08C' : (it === 'chicken' ? '#A05B27' : '#D2402F')));
+    var n = it === 'egg' ? 5 : (it === 'potato' ? 9 : 6);
+    for (var j = 0; j < n; j++) {
+      a = j * 1.7 + i;
+      rr2 = it === 'potato' ? 3 : 9;
+      ctx.fillStyle = col;
+      ctx.globalAlpha = 0.92;
+      var px = bx + Math.cos(a) * (12 + (j % 3) * 7);
+      var py = by + Math.sin(a * 1.3) * (7 + (j % 2) * 5);
+      if (it === 'potato') {
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(a);
+        rr(ctx, -14, -2.4, 28, 4.8, 2.4); ctx.fill();
+        ctx.restore();
+      } else if (it === 'chicken') {
+        ctx.beginPath();
+        ctx.ellipse(px, py, 15, 7, a * 0.3, 0, TAU); ctx.fill();
+      } else {
+        rr(ctx, px - rr2, py - rr2 * 0.8, rr2 * 2, rr2 * 1.6, rr2 * 0.6); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = 'rgba(255,255,255,0.22)';
+      ctx.beginPath(); ctx.arc(px - 2, py - 2, 1.8, 0, TAU); ctx.fill();
+    }
+  }
+  // 葱花
+  if (k.scallion > 0) {
+    ctx.fillStyle = '#5FA83C';
+    for (i = 0; i < 14; i++) {
+      a = i * 1.1;
+      var sx = cx + Math.cos(a) * r * 0.55 * (0.4 + (i % 5) / 5);
+      var sy = cy + r * 0.05 + Math.sin(a * 1.9) * r * 0.11;
+      ctx.beginPath(); ctx.ellipse(sx, sy, 3.4, 2, a, 0, TAU); ctx.fill();
+    }
+  }
+  // 焦糊暗斑
+  if (k.burn > 12) {
+    ctx.fillStyle = 'rgba(40,20,10,' + clamp(k.burn / 160, 0, 0.45) + ')';
+    for (i = 0; i < 8; i++) {
+      a = i * 2.3 + t * 0.1;
+      ctx.beginPath();
+      ctx.ellipse(cx + Math.cos(a) * r * 0.45, cy + Math.sin(a) * r * 0.12, 12, 5, a, 0, TAU);
+      ctx.fill();
+    }
+  }
+}
+
+function drawBoard(){
+  var x = L.boardCX, y = L.boardCY, w = L.boardW, h = L.boardH;
+  ctx.save();
+  ctx.fillStyle = 'rgba(40,20,5,0.28)';
+  rr(ctx, x - w / 2 + 5, y - h / 2 + 9, w, h, 14); ctx.fill();
+  var g = ctx.createLinearGradient(0, y - h / 2, 0, y + h / 2);
+  g.addColorStop(0, '#E3C08A');
+  g.addColorStop(0.5, '#D3AB73');
+  g.addColorStop(1, '#B98C57');
+  ctx.fillStyle = g;
+  rr(ctx, x - w / 2, y - h / 2, w, h, 14); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,240,210,0.6)'; ctx.lineWidth = 2.5;
+  rr(ctx, x - w / 2 + 2, y - h / 2 + 2, w - 4, h - 4, 12); ctx.stroke();
+  // 木纹
+  ctx.strokeStyle = 'rgba(140,100,60,0.22)'; ctx.lineWidth = 1.6;
+  var i;
+  for (i = 0; i < 5; i++) {
+    var yy = y - h / 2 + 16 + i * 15;
+    ctx.beginPath();
+    ctx.moveTo(x - w / 2 + 12, yy);
+    ctx.bezierCurveTo(x - w * 0.2, yy - 4, x + w * 0.2, yy + 4, x + w / 2 - 12, yy - 2);
+    ctx.stroke();
+  }
+  // 刀痕
+  var cuts = k ? k.cuts : 0;
+  ctx.strokeStyle = 'rgba(110,75,40,0.5)'; ctx.lineWidth = 2;
+  for (i = 0; i < Math.min(cuts, 12); i++) {
+    var cx2 = x - w / 2 + 26 + (i % 6) * 33;
+    var cy2 = y - h / 4 + Math.floor(i / 6) * 30;
+    ctx.beginPath(); ctx.moveTo(cx2, cy2 - 12); ctx.lineTo(cx2 + 3, cy2 + 12); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawBasin(){
+  var x = L.basinCX, y = L.basinCY, w = L.basinW, h = L.basinH;
+  ctx.save();
+  ctx.fillStyle = 'rgba(30,20,10,0.25)';
+  ctx.beginPath(); ctx.ellipse(x + 4, y + h * 0.34, w * 0.5, 14, 0, 0, TAU); ctx.fill();
+  var g = ctx.createLinearGradient(0, y - h / 2, 0, y + h / 2);
+  g.addColorStop(0, '#8FB6C9');
+  g.addColorStop(1, '#5C8299');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.ellipse(x, y, w * 0.5, h * 0.52, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#4C6E82';
+  ctx.beginPath(); ctx.ellipse(x, y + 6, w * 0.46, h * 0.44, 0, 0, TAU); ctx.fill();
+  // 水
+  var wg = ctx.createRadialGradient(x - 20, y, 4, x, y + 6, w * 0.46);
+  wg.addColorStop(0, 'rgba(200,235,246,0.95)');
+  wg.addColorStop(1, 'rgba(120,180,205,0.9)');
+  ctx.fillStyle = wg;
+  ctx.beginPath(); ctx.ellipse(x, y + 4, w * 0.41, h * 0.36, 0, 0, TAU); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,255,255,0.65)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.ellipse(x, y + 4, w * 0.41, h * 0.36, 0, 0, TAU); ctx.stroke();
+  // 波纹
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 1.6;
+  var i;
+  for (i = 0; i < 3; i++) {
+    ctx.beginPath();
+    ctx.ellipse(x - 16 + i * 18, y + 2, 18 - i * 3, 5, 0, 0, PI);
+    ctx.stroke();
+  }
+  ctx.fillStyle = '#7FA6BA';
+  rr(ctx, x - w * 0.5, y - 4, 12, h * 0.5, 6); ctx.fill();
+  rr(ctx, x + w * 0.5 - 12, y - 4, 12, h * 0.5, 6); ctx.fill();
+  ctx.restore();
+}
+
+function drawKnobs(){
+  var y = L.knobY;
+  var xs = G.place === 'home' ? [L.knobX, L.knobX2] : [L.knobX];
+  // 控制面板
+  ctx.fillStyle = 'rgba(30,26,24,0.85)';
+  rr(ctx, xs[0] - 52, y - 48, (xs[xs.length - 1] - xs[0]) + 104, 96, 18); ctx.fill();
+  for (var i = 0; i < xs.length; i++) {
+    var x = xs[i];
+    var on = (i === 0 && k && k.flame);
+    ctx.save();
+    if (on) {
+      ctx.shadowColor = 'rgba(255,140,40,0.9)';
+      ctx.shadowBlur = 24;
+    }
+    var g = ctx.createRadialGradient(x - 8, y - 8, 3, x, y, 34);
+    g.addColorStop(0, on ? '#8A4B22' : '#5A5450');
+    g.addColorStop(1, on ? '#40200F' : '#2A2624');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, 30, 0, TAU); ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = on ? 'rgba(255,150,60,0.85)' : 'rgba(200,195,190,0.35)';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(x, y, 30, 0, TAU); ctx.stroke();
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(k ? k.knobA : 0);
+    ctx.fillStyle = on ? '#FFC06A' : '#B8B2AC';
+    rr(ctx, -3, -22, 6, 22, 3); ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = 'rgba(255,255,255,0.10)';
+    ctx.beginPath(); ctx.arc(x - 6, y - 8, 9, 0, TAU); ctx.fill();
+  }
+  tx('火力', xs[0], y + 62, 13, 'rgba(255,235,210,0.55)', 'center');
+}
+
+/* ============ 道具绘制 ============ */
+function propShadow(x, y, w){
+  ctx.fillStyle = 'rgba(50,25,8,0.26)';
+  ctx.beginPath(); ctx.ellipse(x, y, w, 6, 0, 0, TAU); ctx.fill();
+}
+
+function drawBottle(p, cx, cy, hw, hh, opened){
+  var isCola = p.id === 'cola';
+  // 瓶身
+  var g = ctx.createLinearGradient(cx - hw, 0, cx + hw, 0);
+  if (isCola) {
+    g.addColorStop(0, '#3A1A0C');
+    g.addColorStop(0.35, '#6B3418');
+    g.addColorStop(0.62, '#4A2010');
+    g.addColorStop(1, '#2A1208');
+  } else {
+    g.addColorStop(0, '#C98F2E');
+    g.addColorStop(0.35, '#F2C761');
+    g.addColorStop(0.62, '#D9A33C');
+    g.addColorStop(1, '#A9741E');
+  }
+  ctx.fillStyle = g;
+  rr(ctx, cx - hw, cy - hh + 16, hw * 2, hh * 2 - 16, 12); ctx.fill();
+  // 瓶颈
+  ctx.fillStyle = isCola ? '#40200F' : '#C08A2A';
+  rr(ctx, cx - hw * 0.34, cy - hh + 2, hw * 0.68, 22, 5); ctx.fill();
+  // 标签
+  if (isCola) {
+    ctx.fillStyle = '#C0392B';
+    rr(ctx, cx - hw, cy - 8, hw * 2, 26, 3); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    tx('COLA', cx, cy + 5, 11, 'rgba(255,255,255,0.95)', 'center', 'bold');
+  } else {
+    ctx.fillStyle = 'rgba(255,248,225,0.85)';
+    rr(ctx, cx - hw + 3, cy - 10, hw * 2 - 6, 30, 4); ctx.fill();
+    ctx.fillStyle = '#B07018';
+    tx('油', cx, cy + 6, 17, '#B07018', 'center', 'bold');
+  }
+  // 高光
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  rr(ctx, cx - hw + 6, cy - hh + 22, 6, hh * 1.4, 3); ctx.fill();
+  // 瓶盖
+  if (opened) {
+    ctx.save();
+    ctx.translate(cx + hw + 8, cy - hh + 4);
+    ctx.rotate(0.5);
+    ctx.fillStyle = isCola ? '#D03B2C' : '#E2E6EA';
+    rr(ctx, -8, -7, 16, 14, 4); ctx.fill();
+    ctx.restore();
+    // 瓶口
+    ctx.fillStyle = isCola ? '#2A1208' : '#8A5A16';
+    ctx.beginPath(); ctx.ellipse(cx, cy - hh + 3, hw * 0.32, 4, 0, 0, TAU); ctx.fill();
+  } else {
+    ctx.fillStyle = isCola ? '#D03B2C' : '#E2E6EA';
+    rr(ctx, cx - hw * 0.4, cy - hh - 2, hw * 0.8, 16, 5); ctx.fill();
+    ctx.fillStyle = 'rgba(0,0,0,0.16)';
+    rr(ctx, cx - hw * 0.4, cy - hh + 9, hw * 0.8, 4, 2); ctx.fill();
+  }
+}
+
+function drawJar(p, cx, cy, hw, hh, opened){
+  // 盐罐
+  var g = ctx.createLinearGradient(cx - hw, 0, cx + hw, 0);
+  g.addColorStop(0, '#D3D8DE');
+  g.addColorStop(0.35, '#FBFCFD');
+  g.addColorStop(0.7, '#E4E8ED');
+  g.addColorStop(1, '#BCC3CA');
+  ctx.fillStyle = g;
+  rr(ctx, cx - hw, cy - hh + 14, hw * 2, hh * 2 - 14, 10); ctx.fill();
+  ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  ctx.fillRect(cx - hw + 4, cy - hh + 30, hw * 2 - 8, 22);
+  ctx.fillStyle = '#7C8896';
+  tx('盐', cx, cy - hh + 41, 15, '#5E6A78', 'center', 'bold');
+  if (opened) {
+    ctx.save();
+    ctx.translate(cx + hw + 6, cy - hh + 2);
+    ctx.rotate(0.6);
+    ctx.fillStyle = '#9AA6B4';
+    rr(ctx, -9, -6, 18, 12, 4); ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = '#6E7A88';
+    ctx.beginPath(); ctx.ellipse(cx, cy - hh + 14, hw * 0.82, 5, 0, 0, TAU); ctx.fill();
+  } else {
+    ctx.fillStyle = '#9AA6B4';
+    rr(ctx, cx - hw * 0.86, cy - hh + 2, hw * 1.72, 14, 6); ctx.fill();
+    ctx.fillStyle = '#6E7A88';
+    var i;
+    for (i = 0; i < 3; i++) {
+      ctx.beginPath(); ctx.arc(cx - 9 + i * 9, cy - hh + 9, 1.8, 0, TAU); ctx.fill();
+    }
+  }
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  rr(ctx, cx - hw + 5, cy - hh + 18, 5, hh * 1.4, 3); ctx.fill();
+}
+
+function drawBowlProp(p, cx, cy, hw, hh){
+  var g = ctx.createLinearGradient(0, cy - hh, 0, cy + hh);
+  g.addColorStop(0, '#F4F1EA');
+  g.addColorStop(1, '#D8D2C6');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.ellipse(cx, cy + 4, hw, hh * 0.85, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#CFC7B8';
+  ctx.beginPath(); ctx.ellipse(cx, cy + 6, hw * 0.86, hh * 0.7, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#F7F2E6';
+  ctx.beginPath(); ctx.ellipse(cx, cy - hh * 0.22, hw * 0.9, hh * 0.5, 0, 0, TAU); ctx.fill();
+  // 蛋
+  var cracked = p.crack;
+  var i;
+  for (i = 0; i < 2; i++) {
+    var ex = cx - 12 + i * 24, ey = cy - hh * 0.24;
+    ctx.fillStyle = '#F6EBD5';
+    ctx.beginPath(); ctx.ellipse(ex, ey, 12, 14, 0.12 * i, 0, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.beginPath(); ctx.ellipse(ex - 3, ey - 4, 4, 5, 0, 0, TAU); ctx.fill();
+    if (cracked > 0 && i === 0) {
+      ctx.strokeStyle = 'rgba(120,100,80,0.7)'; ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(ex - 8, ey - 6); ctx.lineTo(ex - 2, ey); ctx.lineTo(ex - 6, ey + 4);
+      ctx.lineTo(ex + 2, ey + 7);
+      ctx.stroke();
+    }
+  }
+  ctx.strokeStyle = 'rgba(160,150,135,0.5)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.ellipse(cx, cy - hh * 0.22, hw * 0.9, hh * 0.5, 0, 0, TAU); ctx.stroke();
+}
+
+function drawTomato(cx, cy, hw, hh, sliced){
+  var g = ctx.createRadialGradient(cx - 8, cy - 8, 3, cx, cy, hw);
+  g.addColorStop(0, '#F0603F');
+  g.addColorStop(0.6, '#D93B2B');
+  g.addColorStop(1, '#A8231A');
+  ctx.fillStyle = g;
+  ctx.beginPath(); ctx.ellipse(cx, cy, hw, hh, 0, 0, TAU); ctx.fill();
+  if (sliced) {
+    ctx.strokeStyle = 'rgba(255,220,200,0.75)'; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(cx - hw * 0.7, cy - hh * 0.2); ctx.lineTo(cx + hw * 0.7, cy - hh * 0.5); ctx.stroke();
+  }
+  ctx.fillStyle = 'rgba(255,255,255,0.4)';
+  ctx.beginPath(); ctx.ellipse(cx - hw * 0.34, cy - hh * 0.34, hw * 0.24, hh * 0.18, -0.4, 0, TAU); ctx.fill();
+  // 蒂
+  ctx.fillStyle = '#4E8C34';
+  var i, a;
+  for (i = 0; i < 5; i++) {
+    a = -PI / 2 + (i - 2) * 0.55;
+    ctx.save();
+    ctx.translate(cx, cy - hh * 0.86);
+    ctx.rotate(a + PI / 2);
+    ctx.beginPath(); ctx.ellipse(0, -7, 3.6, 9, 0, 0, TAU); ctx.fill();
+    ctx.restore();
+  }
+  ctx.fillStyle = '#3E7130';
+  ctx.beginPath(); ctx.arc(cx, cy - hh * 0.86, 3.4, 0, TAU); ctx.fill();
+}
+
+function drawPepper(cx, cy, hw, hh){
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(-0.12);
+  var g = ctx.createLinearGradient(-hw, 0, hw, 0);
+  g.addColorStop(0, '#3D8A2E');
+  g.addColorStop(0.4, '#63B94A');
+  g.addColorStop(1, '#2E6E22');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(0, -hh);
+  ctx.bezierCurveTo(hw, -hh * 0.5, hw * 0.8, hh * 0.6, 0, hh);
+  ctx.bezierCurveTo(-hw * 0.8, hh * 0.6, -hw, -hh * 0.5, 0, -hh);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(20,60,15,0.4)'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(0, -hh * 0.7); ctx.lineTo(0, hh * 0.8); ctx.stroke();
+  ctx.fillStyle = '#2E6E22';
+  ctx.beginPath(); ctx.arc(0, -hh, 4, 0, TAU); ctx.fill();
+  ctx.restore();
+}
+
+function drawScallion(cx, cy, hw, hh){
+  var i;
+  for (i = 0; i < 5; i++) {
+    var off = (i - 2) * 6;
+    ctx.save();
+    ctx.translate(cx + off, cy);
+    ctx.rotate((i - 2) * 0.09);
+    var g = ctx.createLinearGradient(0, -hh, 0, hh);
+    g.addColorStop(0, '#7EC850');
+    g.addColorStop(0.7, '#4E9C34');
+    g.addColorStop(1, '#E8EEDD');
+    ctx.fillStyle = g;
+    rr(ctx, -3, -hh, 6, hh * 2, 3); ctx.fill();
+    ctx.restore();
+  }
+  ctx.strokeStyle = 'rgba(200,225,180,0.9)'; ctx.lineWidth = 2;
+  rr(ctx, cx - hw * 0.8, cy + hh * 0.4, hw * 1.6, 10, 5); ctx.stroke();
+}
+
+function drawPotato(cx, cy, hw, hh, peeled){
+  ctx.save();
+  ctx.translate(cx, cy);
+  var g = ctx.createRadialGradient(-6, -6, 3, 0, 0, hw);
+  if (peeled) {
+    g.addColorStop(0, '#F5E9BC');
+    g.addColorStop(0.7, '#E3CF95');
+    g.addColorStop(1, '#C6AC6E');
+  } else {
+    g.addColorStop(0, '#C9A06A');
+    g.addColorStop(0.7, '#A87A45');
+    g.addColorStop(1, '#7E5628');
+  }
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.ellipse(0, 0, hw, hh, 0.1, 0, TAU);
+  ctx.fill();
+  if (!peeled) {
+    ctx.fillStyle = 'rgba(90,60,30,0.5)';
+    var i;
+    for (i = 0; i < 7; i++) {
+      ctx.beginPath();
+      ctx.arc(Math.cos(i * 2.1) * hw * 0.5, Math.sin(i * 1.7) * hh * 0.5, 1.8, 0, TAU);
+      ctx.fill();
+    }
+  } else {
+    ctx.strokeStyle = 'rgba(200,170,110,0.8)'; ctx.lineWidth = 2;
+    var j;
+    for (j = 0; j < 3; j++) {
+      ctx.beginPath();
+      ctx.arc(0, 0, hw * (0.4 + j * 0.2), 2.4 + j, 3.4 + j);
+      ctx.stroke();
+    }
+  }
+  ctx.fillStyle = 'rgba(255,255,255,0.28)';
+  ctx.beginPath(); ctx.ellipse(-hw * 0.3, -hh * 0.35, hw * 0.25, hh * 0.2, -0.3, 0, TAU); ctx.fill();
+  ctx.restore();
+}
+
+function drawChicken(cx, cy, hw, hh){
+  var i;
+  for (i = 0; i < 2; i++) {
+    ctx.save();
+    ctx.translate(cx + (i - 0.5) * hw * 0.95, cy + (i === 0 ? -4 : 5));
+    ctx.rotate(i === 0 ? -0.35 : 0.28);
+    var g = ctx.createLinearGradient(0, -hh, 0, hh);
+    g.addColorStop(0, '#E0A46A');
+    g.addColorStop(0.5, '#C47B42');
+    g.addColorStop(1, '#96522A');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(-hh * 0.9, 0);
+    ctx.bezierCurveTo(-hh * 0.4, -hh * 0.85, hh * 0.6, -hh * 0.75, hh * 0.85, 0);
+    ctx.bezierCurveTo(hh * 0.6, hh * 0.7, -hh * 0.3, hh * 0.75, -hh * 0.9, 0);
+    ctx.fill();
+    // 骨头
+    ctx.fillStyle = '#F0E3CC';
+    rr(ctx, -hh * 1.35, -3, hh * 0.5, 6, 3); ctx.fill();
+    ctx.beginPath(); ctx.arc(-hh * 1.35, 0, 5, 0, TAU); ctx.fill();
+    // 刀口
+    ctx.strokeStyle = 'rgba(120,60,20,0.55)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(-2, -hh * 0.5); ctx.lineTo(4, hh * 0.4); ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawKnife(cx, cy, hw, hh){
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(0.35);
+  var g = ctx.createLinearGradient(-hw, 0, hw, 0);
+  g.addColorStop(0, '#C9D2DA');
+  g.addColorStop(0.45, '#F2F6FA');
+  g.addColorStop(1, '#9AA6B1');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.moveTo(-hw, -hh * 0.55);
+  ctx.lineTo(hw * 0.7, -hh * 0.7);
+  ctx.lineTo(hw * 0.7, hh * 0.45);
+  ctx.lineTo(-hw, hh * 0.15);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#4A3A2E';
+  rr(ctx, hw * 0.6, -6, hh * 0.9, 12, 5); ctx.fill();
+  ctx.restore();
+}
+
+function drawProp(p, cx, cy, hw, hh, ghost){
+  ctx.save();
+  if (ghost) ctx.globalAlpha = 0.42;
+  switch (p.id) {
+    case 'knife':
+      drawKnife(cx, cy, hw, hh);
+      break;
+    case 'oil':
+    case 'cola':
+      drawBottle(p, cx, cy, hw, hh, p.opened);
+      break;
+    case 'salt':
+      drawJar(p, cx, cy, hw, hh, p.opened);
+      break;
+    case 'egg':
+      drawBowlProp(p, cx, cy, hw, hh);
+      break;
+    case 'tomato':
+      drawTomato(cx, cy, hw, hh, p.crack);
+      break;
+    case 'pepper':
+      drawPepper(cx, cy, hw, hh);
+      break;
+    case 'scallion':
+      drawScallion(cx, cy, hw, hh);
+      break;
+    case 'potato':
+      drawPotato(cx, cy, hw, hh, p.peeled);
+      break;
+    case 'chicken':
+      drawChicken(cx, cy, hw, hh);
+      break;
+    default:
+      break;
+  }
+  ctx.restore();
+}
+
+function drawAllProps(){
+  if (!k) return;
+  var i, p;
+  for (i = 0; i < k.props.length; i++) {
+    p = k.props[i];
+    if (p.gone || p.held) continue;
+    if (p.onBoard) {
+      propShadow(p.x, p.y + p.hh * 0.7, p.hw * 0.8);
+      drawProp(p, p.x, p.y, p.hw, p.hh);
+    } else if (p.inBasin) {
+      drawProp(p, p.x, p.y, p.hw * 0.9, p.hh * 0.9);
+    } else if (p.ret > 0) {
+      var t = 1 - p.ret / 0.18;
+      var x = lerp(p.retFromX, p.hx, t), y = lerp(p.retFromY, p.hy, t);
+      propShadow(x, L.shelfY, p.hw * 0.8);
+      drawProp(p, x, y, p.hw, p.hh);
+    } else {
+      propShadow(p.x, L.shelfY, p.hw * 0.82);
+      drawProp(p, p.x, p.y, p.hw, p.hh);
+    }
+  }
+}
+
+function drawHeldProp(){
+  if (!k || !drag.prop) return;
+  var p = drag.prop;
+  var over = overWok(p.x, p.y);
+  var sc = 1.06;
+  ctx.save();
+  ctx.globalAlpha = 0.28;
+  ctx.fillStyle = '#2A1608';
+  ctx.beginPath(); ctx.ellipse(p.x, p.y + p.hh * 0.9, p.hw * 0.9, 9, 0, 0, TAU); ctx.fill();
+  ctx.restore();
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  if (p.tilt) ctx.rotate(p.tilt);
+  ctx.scale(sc, sc);
+  drawProp(p, 0, 0, p.hw, p.hh);
+  ctx.restore();
+  if (p.id === 'oil' || p.id === 'cola') {
+    if (over && p.opened) drawPourStream(p);
+    else if (over && !p.opened) { /* 提示由 float 处理 */ }
+  }
+  if (p.id === 'salt' && over && p.opened) drawSaltShake(p);
+}
+
+function drawPourStream(p){
+  var x = p.x + 4, y = p.y + p.hh - 6;
+  var liquid = p.id === 'cola' ? '#3A1808' : '#E2B44A';
+  var w2 = p.id === 'cola' ? 7 : 5;
+  ctx.save();
+  ctx.strokeStyle = liquid;
+  ctx.lineWidth = w2;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x, y);
+  ctx.quadraticCurveTo(x + 10, y + 40, x + 2, y + 92);
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(x - 1, y + 4);
+  ctx.quadraticCurveTo(x + 8, y + 44, x, y + 88);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawSaltShake(p){
+  var i;
+  for (i = 0; i < 3; i++) {
+    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+    ctx.beginPath();
+    ctx.arc(p.x + rnd(-8, 8), p.y + p.hh - 4 + rnd(0, 16), rnd(1, 2.2), 0, TAU);
+    ctx.fill();
+  }
+}
+
+/* ============ 粒子 / 飘字绘制 ============ */
+function drawParticles(){
+  var i, p;
+  for (i = 0; i < particles.length; i++) {
+    p = particles[i];
+    var a = clamp(p.life / p.max, 0, 1);
+    if (p.smoke) {
+      ctx.fillStyle = p.c + (0.30 * a) + ')';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.s * (1.1 - a * 0.3), 0, TAU);
+      ctx.fill();
+    } else {
+      ctx.globalAlpha = a;
+      ctx.fillStyle = p.c;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.s, 0, TAU);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+function drawFloats(){
+  var i;
+  for (i = 0; i < floats.length; i++) {
+    var f = floats[i];
+    var a = clamp(f.life / f.max, 0, 1);
+    ctx.save();
+    ctx.globalAlpha = a;
+    setFont(f.sz, 'bold');
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = 'rgba(60,30,10,0.55)';
+    ctx.strokeText(f.s, f.x, f.y);
+    ctx.fillStyle = f.c;
+    ctx.fillText(f.s, f.x, f.y);
+    ctx.restore();
+  }
+}
+
+/* ============ 猫 ============ */
+function drawCat(){
+  var x = L.catX, y = L.catY;
+  ctx.save();
+  // 影子
+  ctx.fillStyle = 'rgba(40,20,5,0.28)';
+  ctx.beginPath(); ctx.ellipse(x + 6, y + 34, 44, 9, 0, 0, TAU); ctx.fill();
+  // 尾巴
+  ctx.strokeStyle = '#D98A3C';
+  ctx.lineWidth = 11;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x + 30, y + 24);
+  ctx.quadraticCurveTo(x + 62, y + 18, x + 56, y - 12);
+  ctx.stroke();
+  ctx.strokeStyle = '#EFAE68';
+  ctx.lineWidth = 7;
+  ctx.beginPath();
+  ctx.moveTo(x + 30, y + 26);
+  ctx.quadraticCurveTo(x + 58, y + 20, x + 54, y - 6);
+  ctx.stroke();
+  // 身体
+  var bg = ctx.createLinearGradient(x - 30, y - 20, x + 30, y + 34);
+  bg.addColorStop(0, '#F3B269');
+  bg.addColorStop(1, '#D98A3C');
+  ctx.fillStyle = bg;
+  ctx.beginPath(); ctx.ellipse(x, y + 14, 32, 26, 0, 0, TAU); ctx.fill();
+  // 花纹
+  ctx.strokeStyle = 'rgba(190,115,45,0.55)';
+  ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.moveTo(x - 10, y + 2); ctx.lineTo(x - 6, y + 22); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x + 6, y + 2); ctx.lineTo(x + 10, y + 22); ctx.stroke();
+  // 头
+  var hg = ctx.createLinearGradient(x - 26, y - 32, x + 26, y + 4);
+  hg.addColorStop(0, '#F8C17E');
+  hg.addColorStop(1, '#E39A4A');
+  ctx.fillStyle = hg;
+  ctx.beginPath(); ctx.arc(x, y - 14, 26, 0, TAU); ctx.fill();
+  // 耳朵
+  ctx.fillStyle = '#E39A4A';
+  ctx.beginPath(); ctx.moveTo(x - 22, y - 30); ctx.lineTo(x - 12, y - 50); ctx.lineTo(x - 2, y - 32); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(x + 22, y - 30); ctx.lineTo(x + 12, y - 50); ctx.lineTo(x + 2, y - 32); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#F0A9A0';
+  ctx.beginPath(); ctx.moveTo(x - 18, y - 32); ctx.lineTo(x - 12, y - 44); ctx.lineTo(x - 6, y - 33); ctx.closePath(); ctx.fill();
+  ctx.beginPath(); ctx.moveTo(x + 18, y - 32); ctx.lineTo(x + 12, y - 44); ctx.lineTo(x + 6, y - 33); ctx.closePath(); ctx.fill();
+  // 眼睛（眨眼）
+  var blink = (Math.sin(G.t * 1.3) > 0.985) ? 1 : 0;
+  ctx.fillStyle = '#3A2A18';
+  if (blink) {
+    ctx.fillRect(x - 15, y - 16, 10, 2);
+    ctx.fillRect(x + 5, y - 16, 10, 2);
+  } else {
+    ctx.beginPath(); ctx.arc(x - 10, y - 16, 3.6, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + 10, y - 16, 3.6, 0, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.9)';
+    ctx.beginPath(); ctx.arc(x - 11.2, y - 17.4, 1.3, 0, TAU); ctx.fill();
+    ctx.beginPath(); ctx.arc(x + 8.8, y - 17.4, 1.3, 0, TAU); ctx.fill();
+  }
+  // 鼻子嘴
+  ctx.fillStyle = '#C4674F';
+  ctx.beginPath(); ctx.moveTo(x, y - 6); ctx.lineTo(x - 3.4, y - 9); ctx.lineTo(x + 3.4, y - 9); ctx.closePath(); ctx.fill();
+  ctx.strokeStyle = '#8A4A32'; ctx.lineWidth = 1.4;
+  ctx.beginPath(); ctx.arc(x - 4, y - 4, 3.6, 0.2, PI * 0.85); ctx.stroke();
+  ctx.beginPath(); ctx.arc(x + 4, y - 4, 3.6, PI * 0.15, PI * 0.8, true); ctx.stroke();
+  // 胡须
+  ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 1.3;
+  ctx.beginPath(); ctx.moveTo(x - 14, y - 8); ctx.lineTo(x - 32, y - 12); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x - 14, y - 4); ctx.lineTo(x - 32, y - 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x + 14, y - 8); ctx.lineTo(x + 32, y - 12); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(x + 14, y - 4); ctx.lineTo(x + 32, y - 2); ctx.stroke();
+  ctx.restore();
+  drawBubble();
+}
+
+function drawBubble(){
+  if (bubble.life <= 0) return;
+  var a = clamp(bubble.life / 0.35, 0, 1);
+  setFont(16, 'bold');
+  var tw = ctx.measureText(bubble.s).width;
+  var bw = Math.min(250, tw + 30), bh = 40;
+  var bx = L.catX + 4, by = L.catY - 116;
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.fillStyle = 'rgba(60,30,10,0.18)';
+  rr(ctx, bx + 3, by + 4, bw, bh, 16); ctx.fill();
+  ctx.fillStyle = '#FBF1DC';
+  rr(ctx, bx, by, bw, bh, 16); ctx.fill();
+  ctx.strokeStyle = 'rgba(150,110,70,0.35)'; ctx.lineWidth = 2;
+  rr(ctx, bx, by, bw, bh, 16); ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(bx + 20, by + bh);
+  ctx.lineTo(bx + 14, by + bh + 12);
+  ctx.lineTo(bx + 40, by + bh);
+  ctx.closePath();
+  ctx.fillStyle = '#FBF1DC';
+  ctx.fill();
+  tx(bubble.s, bx + bw / 2, by + bh / 2 + 1, 16, '#4A3226', 'center', 'bold');
+  ctx.restore();
+}
+
+/* ============ 幽灵手 ============ */
+function ghostTarget(){
+  var s = curStep();
+  if (!s) return null;
+  var p;
+  if (s.t === 'ignite') { if (!k.flame) return { x: L.knobX, y: L.knobY, r: 46 }; return null; }
+  if (s.t === 'pour' || s.t === 'shake') {
+    p = findProp(s.prop);
+    if (p) return { x: p.x, y: p.y, r: 44 };
+  }
+  if (s.t === 'crack') { p = findProp('egg'); if (p) return { x: p.x, y: p.y, r: 44 }; }
+  if (s.t === 'sprinkle') { p = findProp('scallion'); if (p) return { x: p.x, y: p.y, r: 44 }; }
+  if (s.t === 'peel' || s.t === 'cut' || s.t === 'shred') {
+    p = findProp(s.prop);
+    if (p && !p.onBoard && s.t === 'cut') return { x: p.x, y: p.y, r: 44 };
+    if (p && s.t === 'peel') return { x: p.x, y: p.y, r: 44 };
+    return { x: L.boardCX, y: L.boardCY, r: 60 };
+  }
+  if (s.t === 'soak') { p = findProp(s.prop); if (p && !p.inBasin) return { x: p.x, y: p.y, r: 44 }; return { x: L.basinCX, y: L.basinCY, r: 52 }; }
+  if (s.t === 'addToPot') { p = findProp(s.prop); if (p) return { x: p.x, y: p.y, r: 44 }; }
+  if (s.t === 'pour') { p = findProp(s.prop); if (p) return { x: p.x, y: p.y, r: 44 }; }
+  if (s.t === 'stir' || s.t === 'reduce') return { x: L.wokCX, y: L.wokCY, r: 70 };
+  if (s.t === 'fry') return { x: L.wokCX, y: L.wokCY, r: 70 };
+  if (s.t === 'serve') return { x: L.serveX, y: L.serveY, r: 56 };
+  return null;
+}
+function drawGhost(){
+  var t = ghostTarget();
+  if (!t) return;
+  var pl = 0.5 + 0.5 * Math.sin(G.t * 3.4);
+  ctx.save();
+  ctx.globalAlpha = 0.30 + 0.18 * pl;
+  ctx.strokeStyle = '#FFD79A';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.arc(t.x, t.y, t.r + 10 + pl * 8, 0, TAU);
+  ctx.stroke();
+  ctx.globalAlpha = 0.16;
+  ctx.fillStyle = '#FFD79A';
+  ctx.beginPath();
+  ctx.arc(t.x, t.y, t.r + 16 + pl * 10, 0, TAU);
+  ctx.fill();
+  ctx.restore();
+  // 手
+  ctx.save();
+  ctx.globalAlpha = 0.45 + 0.15 * pl;
+  ctx.translate(t.x + 10, t.y - 6);
+  ctx.rotate(-0.3);
+  ctx.fillStyle = '#FFFFFF';
+  ctx.strokeStyle = 'rgba(120,90,60,0.45)';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.ellipse(0, 18, 20, 24, 0, 0, TAU);
+  ctx.fill(); ctx.stroke();
+  rr(ctx, -8, -30, 13, 44, 6);
+  ctx.fill(); ctx.stroke();
+  rr(ctx, -22, -12, 12, 26, 6);
+  ctx.fill(); ctx.stroke();
+  rr(ctx, 8, -14, 12, 28, 6);
+  ctx.fill(); ctx.stroke();
+  ctx.restore();
+}
+
+/* ============ HUD ============ */
+function drawHUD(){
+  var g = ctx.createLinearGradient(0, 0, 0, L.stripY + 58);
+  g.addColorStop(0, 'rgba(34,22,14,0.80)');
+  g.addColorStop(0.7, 'rgba(34,22,14,0.42)');
+  g.addColorStop(1, 'rgba(34,22,14,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, W, L.stripY + 58);
+
+  tx(k.dish.name, 26, 32, 25, '#FFF3DF', 'left', 'bold');
+  // 难度
+  var dn = k.diff === 'easy' ? '轻松' : (k.diff === 'hard' ? '挑战' : '标准');
+  var dc = k.diff === 'easy' ? '#8FD98A' : (k.diff === 'hard' ? '#FF9C7A' : '#FFD98A');
+  setFont(13);
+  var dw = ctx.measureText(dn).width + 20;
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  rr(ctx, 26, 48, dw, 24, 12); ctx.fill();
+  tx(dn, 26 + dw / 2, 60, 13, dc, 'center', 'bold');
+  // 场所
+  var pn = k.place === 'home' ? '自家厨房' : '宿舍';
+  var pw = ctx.measureText(pn).width + 20;
+  ctx.fillStyle = 'rgba(255,255,255,0.10)';
+  rr(ctx, 26 + dw + 8, 48, pw, 24, 12); ctx.fill();
+  tx(pn, 26 + dw + 8 + pw / 2, 60, 13, 'rgba(255,255,255,0.75)', 'center');
+
+  // 时间
+  var sec = Math.floor(k.time);
+  var mm = Math.floor(sec / 60), ss = sec % 60;
+  var ts = mm + ':' + (ss < 10 ? '0' : '') + ss;
+  tx(ts, W - 26, 34, 24, '#FFE0B0', 'right', 'bold');
+  tx('用时', W - 26, 60, 12, 'rgba(255,224,176,0.6)', 'right');
+}
+
+function drawStrip(){
+  var y = L.stripY, x0 = 20, wAll = W - 40;
+  var n = k.steps.length;
+  var cw = wAll / n;
+  ctx.save();
+  ctx.fillStyle = 'rgba(34,22,14,0.42)';
+  rr(ctx, x0 - 6, y - 2, wAll + 12, 52, 14); ctx.fill();
+  for (var i = 0; i < n; i++) {
+    var s = k.steps[i];
+    var cx = x0 + cw * i + cw / 2;
+    var done = i < k.si;
+    var cur = i === k.si;
+    if (cur) {
+      ctx.fillStyle = 'rgba(255,196,110,0.95)';
+      rr(ctx, x0 + cw * i + 3, y + 5, cw - 6, 38, 11); ctx.fill();
+      tx(s.n, cx, y + 25, Math.min(15, cw / s.n.length * 1.35), '#3A2410', 'center', 'bold');
+    } else {
+      ctx.fillStyle = done ? 'rgba(120,200,120,0.22)' : 'rgba(255,255,255,0.10)';
+      rr(ctx, x0 + cw * i + 3, y + 5, cw - 6, 38, 11); ctx.fill();
+      tx(s.n, cx, y + 25, Math.min(15, cw / s.n.length * 1.35), done ? '#A9E3A0' : 'rgba(255,255,255,0.55)', 'center', done ? 'bold' : '');
+    }
+  }
+  ctx.restore();
+}
+
+function stepHint(s){
+  if (!s) return '出锅吧';
+  switch (s.t) {
+    case 'ignite': return '点一下右边的旋钮开火';
+    case 'pour':
+      if (s.prop === 'cola') return '可乐瓶：原地向上搓开盖，再拖到锅上倒';
+      return '油瓶：原地向上搓一下开盖，再拖到锅上方倒';
+    case 'crack': return '把鸡蛋拖到锅上方，快速下滑两次敲开';
+    case 'cut':
+      if (s.prop === 'chicken') return '把鸡翅放到砧板上，左右划 2 刀改刀';
+      if (s.prop === 'tomato') return '把番茄放到砧板上，横着切 3 刀';
+      return '把土豆放到砧板上，横着切 4 刀';
+    case 'shred': return '左右快速来回搓 6 次，切细丝';
+    case 'peel': return '按住土豆来回搓 3 次，把皮削掉';
+    case 'soak': return '把土豆丝拖进水盆，泡 1 秒';
+    case 'addToPot': return '把食材拖到锅里下锅';
+    case 'stir':
+      var need = Math.max(k.dish.stirNeed, k.diff === 'hard' ? 5 : 3);
+      return '在锅里绕圈翻炒（' + k.stir + '/' + need + '）';
+    case 'shake': return '盐罐开盖，到锅上方抖几下再松手';
+    case 'sprinkle': return '把葱花拖到锅上，松手就撒';
+    case 'fry':
+      if (k.sideReady) return '这一面好了！在锅里向上甩一下翻面';
+      return '耐心煎，等这一面定型（别急着翻）';
+    case 'reduce': return '收汁中，翻炒能快一点';
+    case 'serve': return '可以出锅了，点右下角「出锅」';
+    default: return '';
+  }
+}
+
+function drawHint(){
+  var s = curStep();
+  var t = stepHint(s);
+  var warn = '';
+  if (k.burn > 45) warn = '要糊了！快点翻炒';
+  var y = L.hintY;
+  var show = warn || t;
+  var col = warn ? '#FF7A5A' : '#FFF0D8';
+  setFont(19, 'bold');
+  var tw = ctx.measureText(show).width;
+  var bw = Math.min(W - 200, tw + 44), bh = 46;
+  var bx = W / 2 + 30 - bw / 2;
+  if (warn) {
+    var fl = 0.55 + 0.45 * Math.sin(G.t * 12);
+    ctx.save();
+    ctx.globalAlpha = fl;
+    ctx.fillStyle = 'rgba(180,40,20,0.85)';
+    rr(ctx, bx, y - bh / 2, bw, bh, 23); ctx.fill();
+    ctx.restore();
+  } else {
+    ctx.fillStyle = 'rgba(30,20,12,0.62)';
+    rr(ctx, bx, y - bh / 2, bw, bh, 23); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,220,170,0.25)'; ctx.lineWidth = 2;
+    rr(ctx, bx, y - bh / 2, bw, bh, 23); ctx.stroke();
+  }
+  tx(show, bx + bw / 2, y + 1, 19, col, 'center', 'bold');
+  if (!warn && k.burn > 22) {
+    tx('火太大了，点旋钮关一下火', bx + bw / 2, y - 36, 13, 'rgba(255,160,120,0.95)', 'center');
+  }
+}
+
+function drawServe(){
+  var x = L.serveX, y = L.serveY, w = 208, h = 88;
+  var on = k.serveReady;
+  ctx.save();
+  var g = ctx.createLinearGradient(0, y - h / 2, 0, y + h / 2);
+  if (on) {
+    g.addColorStop(0, '#FFB65C');
+    g.addColorStop(1, '#E8792E');
+  } else {
+    g.addColorStop(0, 'rgba(90,78,66,0.75)');
+    g.addColorStop(1, 'rgba(60,50,42,0.75)');
+  }
+  ctx.shadowColor = on ? 'rgba(255,150,60,0.55)' : 'rgba(0,0,0,0.25)';
+  ctx.shadowBlur = on ? 24 : 10;
+  ctx.fillStyle = g;
+  rr(ctx, x - w / 2, y - h / 2, w, h, 26); ctx.fill();
+  ctx.restore();
+  ctx.fillStyle = on ? 'rgba(255,255,255,0.35)' : 'rgba(255,255,255,0.10)';
+  rr(ctx, x - w / 2 + 5, y - h / 2 + 5, w - 10, 22, 12); ctx.fill();
+  tx('出 锅', x, y + 2, 30, on ? '#4A2410' : 'rgba(255,255,255,0.45)', 'center', 'bold');
+  if (on) {
+    ctx.save();
+    ctx.globalAlpha = 0.35 + 0.35 * Math.sin(G.t * 5);
+    ctx.strokeStyle = '#FFD08A';
+    ctx.lineWidth = 4;
+    rr(ctx, x - w / 2 - 5, y - h / 2 - 5, w + 10, h + 10, 30); ctx.stroke();
+    ctx.restore();
+  }
+}
+
+/* ============ 输入 ============ */
+var ptr = { x: 0, y: 0, down: false, id: null, t0: 0 };
+var drag = { mode: '', prop: null, sx: 0, sy: 0, lx: 0, ly: 0, acc: 0, prevAng: 0, dir: 0, t: 0, moved: 0 };
+
+function localXY(e){
+  var r = cv.getBoundingClientRect();
+  return {
+    x: (e.clientX - r.left) / r.width * W,
+    y: (e.clientY - r.top) / r.height * H
+  };
+}
+function inRect(x, y, rx, ry, rw, rh){ return x >= rx && x <= rx + rw && y >= ry && y <= ry + rh; }
+function inWok(x, y){
+  var dx = (x - L.wokCX) / (L.wokR * 1.02), dy = (y - L.wokCY) / (L.wokR * 0.44);
+  return dx * dx + dy * dy < 1;
+}
+function overWok(x, y){
+  var dx = (x - L.wokCX) / (L.wokR * 1.15), dy = (y - L.wokCY) / (L.wokR * 0.62);
+  return dx * dx + dy * dy < 1;
+}
+function inBoard(x, y){
+  return inRect(x, y, L.boardCX - L.boardW / 2, L.boardCY - L.boardH / 2, L.boardW, L.boardH);
+}
+function inBasin(x, y){
+  var dx = (x - L.basinCX) / (L.basinW * 0.55), dy = (y - L.basinCY) / (L.basinH * 0.62);
+  return dx * dx + dy * dy < 1;
+}
+function inHandle(x, y){
+  return inRect(x, y, L.wokCX + L.wokR - 24, L.wokCY - 62, 126, 60);
+}
+
+/* ============ 指针事件 ============ */
+function onDown(e){
+  if (e && e.preventDefault) e.preventDefault();
+  initAudio();
+  var p = localXY(e);
+  ptr.down = true;
+  ptr.x = p.x; ptr.y = p.y;
+  ptr.t0 = tf();
+  G.idle = 0;
+  drag.mode = '';
+  drag.prop = null;
+  drag.sx = p.x; drag.sy = p.y;
+  drag.lx = p.x; drag.ly = p.y;
+  drag.acc = 0; drag.moved = 0; drag.dir = 0;
+
+  if (G.diffOpen) { diffDown(p.x, p.y); return; }
+  if (G.screen === 'title') { titleDown(p.x, p.y); return; }
+  if (G.screen === 'result') { resultDown(p.x, p.y); return; }
+  if (G.screen === 'cook') { cookDown(p.x, p.y); return; }
+}
+
+function onMove(e){
+  if (!ptr.down) {
+    if (e && e.preventDefault) e.preventDefault();
+    return;
+  }
+  if (e && e.preventDefault) e.preventDefault();
+  var p = localXY(e);
+  var dx = p.x - drag.lx, dy = p.y - drag.ly;
+  drag.moved += Math.abs(dx) + Math.abs(dy);
+  G.idle = 0;
+  ptr.x = p.x; ptr.y = p.y;
+
+  if (G.screen === 'cook' && k) {
+    if (drag.mode === 'prop') moveProp(p.x, p.y, dx, dy);
+    else if (drag.mode === 'cut') moveCut(p.x, p.y, dx, dy);
+    else if (drag.mode === 'stir') moveStir(p.x, p.y, dx, dy);
+    else if (drag.mode === 'pan') movePan(p.x, p.y, dx, dy);
+    else if (drag.mode === 'rub') moveRub(p.x, p.y, dx, dy);
+  }
+  drag.lx = p.x; drag.ly = p.y;
+}
+
+function onUp(e){
+  if (!ptr.down) return;
+  if (e && e.preventDefault) e.preventDefault();
+  ptr.down = false;
+  if (G.screen === 'cook' && k) {
+    if (drag.mode === 'prop') upProp();
+    else if (drag.mode === 'cut') upCut();
+    else if (drag.mode === 'rub') upRub();
+    else if (drag.mode === 'stir') upStir();
+    else if (drag.mode === 'pan') { drag.mode = ''; }
+  }
+  drag.mode = '';
+}
+
+/* ============ 做菜内交互 ============ */
+function cookDown(x, y){
+  var s = curStep();
+  var p = propAt(x, y);
+  if (p && s && s.prop && p.id === s.prop && !p.gone) {
+    if (s.t === 'cut' || s.t === 'shred') {
+      if (!p.onBoard) { startPropDrag(p, x, y, true); return; }
+      startCut(x, y); return;
+    }
+    if (s.t === 'peel') { startRub(p, x, y); return; }
+    if (s.t === 'addToPot' || s.t === 'soak' || s.t === 'crack' || s.t === 'sprinkle') {
+      startPropDrag(p, x, y, true); return;
+    }
+    if (s.t === 'pour' || s.t === 'shake') { startPropDrag(p, x, y, false); return; }
+  }
+  if (s && (s.t === 'cut' || s.t === 'shred') && inBoard(x, y)) {
+    var bp = findProp(s.prop);
+    if (bp && bp.onBoard) { startCut(x, y); return; }
+  }
+  if (inWok(x, y) || overWok(x, y)) { startStir(x, y); return; }
+  if (inHandle(x, y)) { startPan(x, y); return; }
+  var kr = 52;
+  if (dist2(x, y, L.knobX, L.knobY) < kr) { toggleFire(); return; }
+  if (G.place === 'home' && dist2(x, y, L.knobX2, L.knobY) < kr) { sfx('tap'); return; }
+  if (inRect(x, y, L.serveX - 104, L.serveY - 44, 208, 88)) {
+    if (k.serveReady) doServe();
+    else { sfx('bad'); catSay('还没做完呢', 1.6); }
+    return;
+  }
+}
+
+function startPropDrag(p, x, y, follow){
+  drag.mode = 'prop';
+  drag.prop = p;
+  p.held = true;
+  p.pressX = x; p.pressY = y; p.pressT = tf();
+  p.prevY = y; p.rubAcc = 0; p.begun = follow; p.warned = false;
+  p.dAcc = 0;
+  p.follow = follow;
+  sfx('tap');
+}
+
+function moveProp(x, y, dx, dy){
+  var p = drag.prop;
+  if (!p) return;
+  var s = curStep();
+  var tnow = tf();
+
+  // 开盖（原地向上搓）
+  if (p.hasCap && !p.opened && !p.begun) {
+    var el = (tnow - p.pressT) / 1000;
+    var d = dist2(x, y, p.pressX, p.pressY);
+    if (el < 0.5 && d < 90) {
+      var up = p.prevY - y;
+      if (up > 0) p.rubAcc += up;
+      if (p.rubAcc > 34) openCap(p);
+    } else {
+      p.begun = true;
+      p.follow = true;
+    }
+    p.prevY = y;
+    if (!p.follow) return;
+  }
+
+  // 跟手
+  p.x = clamp(p.hx + (x - p.pressX), p.hw + 6, W - p.hw - 6);
+  p.y = clamp(p.hy + (y - p.pressY), 140 + p.hh, H - 40);
+  p.x = x; p.y = y;
+
+  if (!s) return;
+
+  // 倾倒（累加已移到 updateCook，由时间驱动）
+  if (s.t === 'pour' && p.opened && (p.id === 'oil' || p.id === 'cola')) {
+    p.tilt = overWok(x, y) ? lerp(p.tilt, -0.85, 0.25) : lerp(p.tilt, 0, 0.3);
+  } else if (s.t === 'pour' && !p.opened && overWok(x, y)) {
+    if (!p.warned) { p.warned = true; addFloat(x, y - 60, '盖子还没开', '#FFD08A', 22); catSay(CAT_LINES.capClosed, 2); }
+  }
+
+  // 撒盐 / 撒糖（累加已移到 updateCook，由时间驱动）
+  if (s.t === 'shake' && !p.opened && overWok(x, y)) {
+    if (!p.warned) { p.warned = true; addFloat(x, y - 60, '盖子还没开', '#FFD08A', 22); catSay(CAT_LINES.capClosed, 2); }
+  }
+
+  // 敲蛋
+  if (s.t === 'crack' && p.id === 'egg' && overWok(x, y)) {
+    if (dy > 0) p.dAcc += dy;
+    else p.dAcc = Math.max(0, p.dAcc + dy * 0.4);
+    if (p.dAcc > 26) { p.dAcc = 0; knockEgg(p); }
+  }
+
+  // 泡水计时
+  if (s.t === 'soak' && inBasin(x, y)) {
+    k.soakT = (k.soakT || 0) + G.dt;
+    if (k.soakT > 0.1 && Math.random() < 0.2) addP(x, y, 1, 'rgba(200,235,246,0.9)', 40, 3, 200, 0.5);
+    if (k.soakT >= s.dur) {
+      p.inBasin = true; p.onBoard = false;
+      p.x = L.basinCX; p.y = L.basinCY - 8;
+      p.hx = p.x; p.hy = p.y;
+      p.held = false;
+      drag.mode = ''; drag.prop = null;
+      sfx('sizzle');
+      addP(L.basinCX, L.basinCY, 10, 'rgba(210,240,250,0.95)', 120, 4, 400, 0.6);
+      addFloat(L.basinCX, L.basinCY - 50, '哗啦', '#CFEFFA', 24);
+      stepDone();
+    }
+  } else if (s.t === 'soak') {
+    k.soakT = 0;
+  }
+}
+
+function openCap(p){
+  p.opened = true;
+  p.begun = true;
+  p.follow = true;
+  p.popT = 0.5;
+  sfx('open');
+  vib(10);
+  addFloat(p.x, p.y - p.hh - 22, '啵', '#FFE2A6', 30);
+  addP(p.x, p.y - p.hh, 6, '#FFF0C8', 90, 3, 300, 0.5);
+}
+
+function knockEgg(p){
+  var tnow = tf();
+  if (p.crack === 0) {
+    p.crack = 1;
+    p.lastKnock = tnow;
+    sfx('crack'); vib(12); shake(3, 0.12);
+    addFloat(p.x, p.y - 40, '咔', '#FFF0C8', 26);
+  } else if (p.crack === 1) {
+    if (tnow - p.lastKnock < 380 * k.winMul) {
+      p.crack = 2;
+      sfx('egg'); vib(24); shake(6, 0.3);
+      addFloat(p.x, p.y - 46, '咔嚓', '#FFE2A6', 30);
+      eggIntoPot(p);
+    } else {
+      p.lastKnock = tnow;
+      sfx('crack'); vib(8);
+      addFloat(p.x, p.y - 40, '咔', '#FFF0C8', 24);
+    }
+  }
+}
+
+function eggIntoPot(p){
+  p.gone = true;
+  p.held = false;
+  drag.mode = ''; drag.prop = null;
+  k.potItems.push('egg');
+  k.cook = true;
+  addP(L.wokCX, L.wokCY, 12, '#F6D64A', 140, 4, 500, 0.7);
+  addP(L.wokCX, L.wokCY, 6, '#FFF6D0', 110, 3, 500, 0.6);
+  sfx('sizzle');
+  stepDone();
+}
+
+function upProp(){
+  var p = drag.prop;
+  if (!p) return;
+  var s = curStep();
+  var x = p.x, y = p.y;
+  p.held = false;
+  p.tilt = 0;
+  if (p.opened) { p.opened = false; sfx('close'); }
+
+  if (s) {
+    if (s.t === 'pour') {
+      var amt = (s.prop === 'cola') ? k.cola : k.oil;
+      if (amt >= s.need) { stepDone(); }
+    } else if (s.t === 'shake') {
+      if ((k.shakeN || 0) > 0) { stepDone(); k.shakeN = 0; }
+    } else if (s.t === 'crack') {
+      if (p.crack === 1 && !p.gone) catSay(CAT_LINES.eggOnce, 2.2);
+    } else if (s.t === 'sprinkle') {
+      if (inWok(x, y) || overWok(x, y)) {
+        k.scallion = 1;
+        sfx('salt');
+        addP(L.wokCX, L.wokCY, 12, '#63B94A', 110, 3, 380, 0.7);
+        addFloat(L.wokCX, L.wokCY - 40, '撒', '#B9E88A', 24);
+        stepDone();
+        return;
+      }
+    } else if (s.t === 'cut' || s.t === 'shred') {
+      if (!p.onBoard && inBoard(x, y)) {
+        placeOnBoard(p);
+        sfx('tap');
+        return;
+      }
+    } else if (s.t === 'addToPot') {
+      if (inWok(x, y) || overWok(x, y)) {
+        p.gone = true;
+        k.potItems.push(s.prop === 'chicken' ? 'chicken' : 'potato');
+        k.cook = true;
+        sfx('sizzle'); vib(16);
+        addP(L.wokCX, L.wokCY, 12, p.id === 'chicken' ? '#C4813F' : '#F0E08C', 150, 4, 520, 0.7);
+        addFloat(L.wokCX, L.wokCY - 50, '哗啦', '#FFE2A6', 26);
+        shake(4, 0.2);
+        stepDone();
+        return;
+      }
+    } else if (s.t === 'soak') {
+      k.soakT = 0;
+    }
+  }
+  returnHome(p);
+}
+
+function returnHome(p){
+  p.ret = 0.18;
+  p.retFromX = p.x; p.retFromY = p.y;
+  if (p.onBoard) { p.onBoard = false; }
+  drag.mode = ''; drag.prop = null;
+}
+
+function placeOnBoard(p){
+  p.onBoard = true;
+  p.x = L.boardCX; p.y = L.boardCY - 6;
+  p.hx = p.x; p.hy = p.y;
+  p.ret = 0;
+  drag.mode = ''; drag.prop = null;
+  addP(p.x, p.y, 6, '#E8C88A', 70, 3, 400, 0.5);
+}
+
+/* 切 */
+function startCut(x, y){
+  drag.mode = 'cut';
+  drag.acc = 0;
+  drag.dir = 0;
+  drag.t = tf();
+  k.passT = 0;
+  k.passN = 0;
+}
+function moveCut(x, y, dx, dy){
+  var s = curStep();
+  if (!s) return;
+  var p = findProp(s.prop);
+  if (s.t === 'cut') {
+    drag.acc += Math.abs(dx);
+    if (drag.acc > 90 * k.winMul) {
+      drag.acc = 0;
+      doCut(p, L.boardCX + rnd(-40, 40), L.boardCY + rnd(-16, 16));
+    }
+  } else if (s.t === 'shred') {
+    if (Math.abs(dx) < 1.2) return;
+    var d = dx > 0 ? 1 : -1;
+    if (drag.dir !== 0 && d !== drag.dir) {
+      var tnow = tf();
+      var dtPass = (tnow - drag.t) / 1000;
+      drag.t = tnow;
+      if (drag.acc > 52 && dtPass < 0.55 * k.winMul) {
+        k.passN++;
+        if (Math.random() < 0.5) sfx('cut');
+        addP(L.boardCX + rnd(-50, 50), L.boardCY, 2, '#F0E08C', 60, 2.5, 380, 0.45);
+        if (k.passN % 2 === 0) {
+          s.p++;
+          vib(12);
+          addFloat(L.boardCX + rnd(-30, 30), L.boardCY - 40, '唰', '#F5E9BC', 20);
+          if (s.p >= s.trips) {
+            sfx('cut'); shake(3, 0.15);
+            stepDone();
+          }
+        }
+      }
+      drag.acc = 0;
+      drag.dir = d;
+      return;
+    }
+    drag.dir = d;
+    drag.acc += Math.abs(dx);
+  }
+}
+function upCut(){
+  drag.mode = '';
+  drag.acc = 0;
+  drag.dir = 0;
+}
+function doCut(p, x, y){
+  k.cuts++;
+  sfx('cut');
+  vib(20);
+  var col = p ? (p.id === 'tomato' ? '#D2402F' : (p.id === 'chicken' ? '#C4813F' : '#F0E08C')) : '#E8D08A';
+  addP(x, y, 8, col, 110, 3.5, 480, 0.6);
+  addFloat(x, y - 26, '咔', '#FFF0C8', 22);
+  var s = curStep();
+  if (s && s.t === 'cut') {
+    s.p++;
+    if (s.p >= s.cuts) {
+      if (s.toPot) {
+        if (p) { p.gone = true; p.held = false; p.onBoard = false; }
+        k.potItems.push('tomato');
+        k.cook = true;
+        addP(L.wokCX, L.wokCY, 14, '#D2402F', 150, 4, 520, 0.8);
+        addFloat(L.wokCX, L.wokCY - 50, '哗', '#FFB894', 24);
+        sfx('sizzle');
+      }
+      stepDone();
+    }
+  }
+}
+
+/* 削皮 */
+function startRub(p, x, y){
+  drag.mode = 'rub';
+  drag.prop = p;
+  p.held = true;
+  p.rubAcc = 0;
+  p.pressX = x; p.pressY = y;
+  p.passDir = 0; p.passT = 0; p.passN = 0;
+  sfx('tap');
+}
+function moveRub(x, y, dx, dy){
+  var p = drag.prop;
+  if (!p) return;
+  p.x = p.hx + clamp(x - p.pressX, -8, 8) * 0.5;
+  p.y = p.hy + clamp(y - p.pressY, -6, 6) * 0.4;
+  if (Math.abs(dx) < 1.5) return;
+  var d = dx > 0 ? 1 : -1;
+  if (p.passDir !== 0 && d !== p.passDir) {
+    if (p.rubAcc > 34) {
+      p.passN++;
+      addP(p.x, p.y, 3, '#C9A06A', 80, 3, 380, 0.5);
+      if (p.passN % 2 === 0) {
+        sfx('cut');
+        vib(10);
+        var s = curStep();
+        if (s && s.t === 'peel') {
+          s.p++;
+          if (s.p >= s.trips) { p.peeled = true; stepDone(); }
+        }
+      }
+    }
+    p.passDir = d;
+    p.rubAcc = Math.abs(dx);
+    return;
+  }
+  p.passDir = d;
+  p.rubAcc += Math.abs(dx);
+}
+function upRub(){
+  var p = drag.prop;
+  if (p) { p.x = p.hx; p.y = p.hy; p.held = false; }
+  drag.mode = '';
+  drag.prop = null;
+}
+
+/* 翻炒 / 翻面 */
+function startStir(x, y){
+  drag.mode = 'stir';
+  drag.acc = 0;
+  drag.dir = 0;
+  drag.prevAng = Math.atan2(y - L.wokCY, x - L.wokCX);
+  k.stirActive = true;
+  k.stirCool = 0.25;
+}
+function moveStir(x, y, dx, dy){
+  var s = curStep();
+  var dxw = x - L.wokCX, dyw = y - L.wokCY;
+  var rad = Math.sqrt(dxw * dxw + dyw * dyw);
+  var ang = Math.atan2(dyw, dxw);
+  var da = ang - drag.prevAng;
+  while (da > PI) da -= TAU;
+  while (da < -PI) da += TAU;
+  drag.prevAng = ang;
+
+  if (s && s.t === 'fry') {
+    drag.acc += dy;
+    if (drag.acc < -40) {
+      drag.acc = 0;
+      doFlip();
+    }
+    k.stirActive = true;
+    return;
+  }
+
+  if (rad < 24) return;
+  if (Math.abs(da) > 1.1) return;
+
+  if (da === 0) return;
+  if (drag.dir !== 0 && da * drag.dir < 0) {
+    drag.acc = Math.max(0, drag.acc - Math.abs(da) * 1.6);
+    if (drag.acc <= 0) drag.dir = -drag.dir;
+  } else {
+    if (drag.dir === 0) drag.dir = da > 0 ? 1 : -1;
+    drag.acc += Math.abs(da);
+  }
+  k.stirActive = true;
+  if (drag.acc > 5.6 && k.cook) {
+    drag.acc = 0;
+    k.stir++;
+    sfx('stir');
+    vib(10);
+    addP(L.wokCX + rnd(-50, 50), L.wokCY + rnd(-14, 8), 5, '#F5CF6A', 100, 3, 380, 0.55);
+    addFloat(L.wokCX + rnd(-40, 40), L.wokCY - 46, '哗', '#FFE2A6', 20);
+    var st = curStep();
+    var need = Math.max(k.dish.stirNeed, k.diff === 'hard' ? 4 : 3);
+    if (st && st.t === 'stir' && k.stir >= need) stepDone();
+  }
+}
+function upStir(){ drag.mode = ''; k.stirActive = false; }
+
+function doFlip(){
+  var s = curStep();
+  if (!s) return;
+  if (!k.sideReady) {
+    k.flipBad++;
+    sfx('bad');
+    addFloat(L.wokCX, L.wokCY - 60, '太急了', '#FF9C7A', 22);
+    catSay(CAT_LINES.hurry, 2);
+    return;
+  }
+  k.flips++;
+  k.sideT = 0;
+  k.sideReady = false;
+  k.foodJumpV = 176;
+  sfx('flip');
+  vib(16);
+  shake(4, 0.18);
+  addFloat(L.wokCX, L.wokCY - 70, '哗', '#FFE2A6', 26);
+  if (k.flips >= s.flips) stepDone();
+}
+
+/* 颠锅 */
+function startPan(x, y){
+  drag.mode = 'pan';
+  drag.acc = 0;
+  drag.sx = x;
+}
+function movePan(x, y, dx, dy){
+  drag.acc += Math.abs(dx);
+  if (drag.acc > 40) {
+    drag.acc = 0;
+    k.panVel = (dx > 0 ? 1 : -1) * 2.2;
+    k.foodJumpV = 176;
+    sfx('flip');
+    vib(14);
+    shake(3, 0.16);
+    addFloat(L.wokCX, L.wokCY - 76, '哗', '#FFE2A6', 24);
+    addP(L.wokCX, L.wokCY, 6, '#F5CF6A', 120, 3, 500, 0.5);
+  }
+}
+
+/* 点火 */
+function toggleFire(){
+  k.flame = !k.flame;
+  if (k.flame) {
+    sfx('ignite');
+    vib(14);
+    catSay(CAT_LINES.ignite, 2.4);
+    addP(L.wokCX, L.wokCY + 10, 8, '#FFB04A', 90, 3, -60, 0.6);
+    if (G.place === 'dorm') catSay(CAT_LINES.dorm, 2.6);
+    var s = curStep();
+    if (s && s.t === 'ignite') stepDone();
+  } else {
+    sfx('off');
+  }
+}
+
+/* ============ 更新 ============ */
+function update(dt){
+  G.dt = dt;
+  G.t += dt;
+  if (bubble.life > 0) bubble.life -= dt;
+  if (toast.life > 0) toast.life -= dt;
+  updateParticles(dt);
+  if (shakeT > 0) shakeT -= dt;
+  if (k) {
+    var i, p;
+    for (i = 0; i < k.props.length; i++) {
+      p = k.props[i];
+      if (p.ret > 0) {
+        p.ret -= dt;
+        if (p.ret <= 0) { p.ret = 0; p.x = p.hx; p.y = p.hy; }
+      }
+    }
+  }
+  if (G.screen === 'cook' && k) updateCook(dt);
+}
+
+function updateCook(dt){
+  k.time += dt;
+  G.idle += dt;
+  k.knobA = lerp(k.knobA, k.flame ? 0.95 : 0, 1 - Math.pow(0.02, dt));
+
+  // 持续倾倒 / 抖动：由时间驱动，手指停住也要继续流出
+  if (drag.mode === 'prop' && drag.prop) {
+    var hp = drag.prop, hs = curStep();
+    if (hs && overWok(hp.x, hp.y)) {
+      if (hs.t === 'pour' && hp.opened) {
+        hp.tilt = lerp(hp.tilt, -0.85, 0.25);
+        if (hp.id === 'oil') k.oil = Math.min(40, k.oil + 9 * dt);
+        else if (hp.id === 'cola') k.cola = Math.min(40, k.cola + 14 * dt);
+        hp.pourAmt = (hp.pourAmt || 0) + dt;
+        if (hp.pourAmt > 0.12) {
+          hp.pourAmt = 0;
+          sfx('pour');
+          addP(L.wokCX, L.wokCY + 4, 1, hp.id === 'cola' ? '#5A2A10' : '#E8BC4E', 60, 3, 300, 0.5);
+        }
+        if (hp.id === 'oil' && k.oil > 24 && !hp.oilWarn) { hp.oilWarn = true; catSay(CAT_LINES.oilMuch, 2.2); }
+      } else if (hs.t === 'shake' && hp.opened) {
+        hp.shakeT = (hp.shakeT || 0) + dt;
+        if (hp.shakeT > 0.26) {
+          hp.shakeT = 0;
+          k.salt += 1.0;
+          k.shakeN = (k.shakeN || 0) + 1;
+          sfx('salt');
+          addP(hp.x, hp.y + 20, 3, '#FFFFFF', 70, 2.2, 260, 0.5);
+          addFloat(hp.x + rnd(-30, 30), hp.y - 30, '沙', '#FFFFFF', 20);
+        }
+      }
+    }
+  }
+
+  if (k.flame) {
+    var target = 242;
+    if (k.place === 'dorm') {
+      k.wobbleT += dt;
+      if (k.wobbleT > 1) { k.wobbleT = 0; k.wobble = rnd(-15, 15); }
+      target = 180 + k.wobble;
+    }
+    k.target = target;
+  } else {
+    k.target = 22;
+  }
+  var base = (k.place === 'home') ? 0.001 : 0.22;
+  k.temp = lerp(k.temp, k.target, 1 - Math.pow(base, dt));
+
+  // 油烟
+  if (k.oil > 3 && k.temp > 160) {
+    k.smokeAcc += dt * (k.place === 'dorm' ? 2.6 : 1);
+    while (k.smokeAcc > 0.24) {
+      k.smokeAcc -= 0.24;
+      addSmoke(L.wokCX, L.wokCY - 12, 1, k.burn > 25);
+    }
+  }
+  // 油爆声
+  if (k.cook && k.temp > 140) {
+    k.sizzleT += dt;
+    if (k.sizzleT > 1.1) { k.sizzleT = 0; sfx('sizzle'); }
+  }
+  // 焦糊
+  if (k.cook && k.temp > 200 && k.diff !== 'easy') {
+    var m = k.stirActive ? 0.35 : 1;
+    k.burn += (k.temp - 200) / 120 * 8 * dt * m * k.burnMul;
+    if (k.burn > 45 && !k.burnWarned) {
+      k.burnWarned = true;
+      catSay(CAT_LINES.burn, 2.5);
+      sfx('bad');
+    }
+    if (k.burn < 30) k.burnWarned = false;
+  }
+  // 煎
+  var s = curStep();
+  if (s && s.t === 'fry') {
+    k.sideT += dt;
+    if (k.sideT > 2.8 && !k.sideReady) {
+      k.sideReady = true;
+      catSay(CAT_LINES.flip, 1.8);
+      sfx('tap');
+    }
+  }
+  if (s && s.t === 'reduce') {
+    k.reduceT += dt * (k.stirActive ? 1.7 : 1);
+    if (k.reduceT >= s.dur) { k.reduceT = s.dur; stepDone(); }
+  }
+  // 食材弹跳
+  k.foodJump += k.foodJumpV * dt;
+  k.foodJumpV -= 1300 * dt;
+  if (k.foodJump < 0) { k.foodJump = 0; k.foodJumpV = 0; }
+  // 锅倾斜
+  k.panTilt += k.panVel * dt;
+  k.panVel += (-16 * k.panTilt - 6 * k.panVel) * dt;
+  k.panTilt = clamp(k.panTilt, -0.12, 0.12);
+  // 闲
+  if (G.idle > 9 && bubble.life <= 0 && Math.random() < dt * 0.5) catSay(CAT_LINES.idle, 2.5);
+}
+
+/* ============ 评分 ============ */
+function oilScore(v){
+  if (v >= 5 && v <= 26) return 100;
+  if (v < 5) return clamp(v / 5 * 100, 0, 100);
+  return clamp(100 - (v - 26) * 6, 0, 100);
+}
+function saltScore(v){
+  if (v >= 1 && v <= 4) return 100;
+  if (v < 1) return clamp(v * 100, 0, 100);
+  return clamp(100 - (v - 4) * 22, 0, 100);
+}
+function computeScore(){
+  var burnAll = (k.diff === 'easy') ? 0 : k.burn;
+  var fire = 100 - Math.max(0, k.temp - 215) * 0.9 - burnAll * 0.5;
+  if (k.temp < 150) fire -= 25;
+  var hasSalt = false, q;
+  for (q = 0; q < k.steps.length; q++) { if (k.steps[q].t === 'shake') hasSalt = true; }
+  var season = hasSalt ? (oilScore(k.oil) + saltScore(k.salt)) / 2 : oilScore(k.oil);
+  var cut = 58 + k.cuts * 11 - k.cutBad * 14;
+  var stir = k.stir * 24 + (k.stir >= 3 ? 12 : 0);
+  var look = 100 - burnAll * 0.85 + (k.scallion > 0 ? 8 : 0);
+  fire = clamp(fire, 0, 100);
+  season = clamp(season, 0, 100);
+  cut = clamp(cut, 0, 100);
+  stir = clamp(stir, 0, 100);
+  look = clamp(look, 0, 100);
+  var w = k.dish.weights;
+  var total = fire * w.fire + season * w.season + cut * w.cut + stir * w.stir + look * w.look;
+  if (k.diff === 'hard') total *= 0.95;
+  total = clamp(total, 0, 100);
+  var grade = total >= 92 ? 'S' : (total >= 80 ? 'A' : (total >= 64 ? 'B' : 'C'));
+  return {
+    fire: fire, season: season, cut: cut, stir: stir, look: look,
+    total: total, grade: grade, sec: k.time, burn: burnAll
+  };
+}
+
+function genComments(res){
+  var arr = [];
+  if (res.burn > 30) arr.push('锅底有点焦了，翻得再勤快一点。');
+  else if (res.fire >= 92) arr.push('火候稳，锅气一下就上来了。');
+  else if (res.fire < 72) arr.push('火候飘了，锅不太够热。');
+  if (res.cut < 70) arr.push('刀工还得练，粗细不太匀。');
+  else if (res.cut >= 96) arr.push('刀工漂亮，切得整整齐齐。');
+  if (res.season < 70) arr.push('调味重了，下次手轻一点。');
+  else if (res.season >= 96) arr.push('咸淡刚好，是有分寸的手。');
+  if (res.stir >= 96) arr.push('翻炒够快，受热很均匀。');
+  if (res.look >= 96) arr.push('卖相不错，端上桌像模像样。');
+  while (arr.length < 2) arr.push('家常味道，吃着踏实。');
+  arr = arr.slice(0, 2);
+  if (k.place === 'dorm') arr[1] = '宿舍电磁炉能做成这样，已经赢了。';
+  return arr;
+}
+
+function bestGrade(a, b){
+  var order = { S: 4, A: 3, B: 2, C: 1, '-': 0 };
+  return (order[b] || 0) > (order[a] || 0) ? b : a;
+}
+
+function doServe(){
+  if (!k || k.done) return;
+  k.done = true;
+  sfx('serve');
+  vib(24);
+  catSay(CAT_LINES.serve, 2.5);
+  addP(W / 2, H / 2, 24, '#FFD98A', 260, 4, 200, 1.1);
+  var res = computeScore();
+  res.comments = genComments(res);
+  var li0 = levelInfo();
+  var gain = Math.round(res.total * 0.7) + 8;
+  res.xpGain = gain;
+  var id = k.dish.id;
+  if (!save.dishes[id]) save.dishes[id] = { plays: 0, best: '-' };
+  save.dishes[id].plays++;
+  save.dishes[id].best = bestGrade(save.dishes[id].best, res.grade);
+  save.xp += gain;
+  save.total++;
+  save.done++;
+  if (res.grade !== 'C') {
+    save.streak++;
+    if (save.streak >= 3 && !save.spice) {
+      save.spice = true;
+      res.spice = true;
+    }
+  } else {
+    save.streak = 0;
+  }
+  res.streak = save.streak;
+  writeSave();
+  var li1 = levelInfo();
+  res.levelUp = (li1.idx > li0.idx) ? li1.name : null;
+  if (res.levelUp) sfx('level');
+  res.tip = k.dish.tips[(save.dishes[id].plays - 1) % k.dish.tips.length] || k.dish.tips[0];
+  res.place = k.place;
+  res.dishName = k.dish.name;
+  res.dishId = id;
+  G.result = res;
+  G.boxOpen = null;
+  G.screen = 'result';
+  G.idle = 0;
+}
+
+/* ============ 开始页 ============ */
+function titleLayout(){
+  var cardW = 600, cardH = 176, gap = 22;
+  var x0 = (W - cardW) / 2;
+  var panelTop = H - 262;
+  var blockH = cardH * 3 + gap * 2;
+  var startY = 150 + (panelTop - 150 - blockH) / 2;
+  if (startY < 200) startY = 200;
+  return { x0: x0, y0: startY, cw: cardW, ch: cardH, gap: gap, panelTop: panelTop };
+}
+function titleDown(x, y){
+  var TL = titleLayout();
+  var i;
+  for (i = 0; i < 3; i++) {
+    var cy = TL.y0 + i * (TL.ch + TL.gap);
+    if (inRect(x, y, TL.x0, cy, TL.cw, TL.ch)) {
+      G.diffDish = DISHES[i];
+      G.diffOpen = true;
+      sfx('tap');
+      return;
+    }
+  }
+  var er = exportRect();
+  if (inRect(x, y, er.x, er.y, er.w, er.h)) { exportSrc(); return; }
+}
+function exportRect(){
+  var p = titleLayout();
+  return { x: W - 46 - 186, y: p.panelTop + 78, w: 186, h: 50 };
+}
+
+function drawStars(x, y, n, sz, col){
+  var i;
+  for (i = 0; i < 3; i++) {
+    var cx = x + i * (sz + 6);
+    ctx.save();
+    ctx.beginPath();
+    var outer = sz * 0.5, inner = sz * 0.22, a;
+    for (a = 0; a < 5; a++) {
+      var a1 = -PI / 2 + a * TAU / 5;
+      var a2 = a1 + TAU / 10;
+      if (a === 0) ctx.moveTo(cx + Math.cos(a1) * outer, y + Math.sin(a1) * outer);
+      else ctx.lineTo(cx + Math.cos(a1) * outer, y + Math.sin(a1) * outer);
+      ctx.lineTo(cx + Math.cos(a2) * inner, y + Math.sin(a2) * inner);
+    }
+    ctx.closePath();
+    ctx.fillStyle = i < n ? (col || '#F2B33C') : 'rgba(255,255,255,0.18)';
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+function drawDishIcon(id, cx, cy, r){
+  ctx.save();
+  // 盘子
+  ctx.fillStyle = 'rgba(40,20,5,0.18)';
+  ctx.beginPath(); ctx.ellipse(cx, cy + r * 0.42, r * 0.98, r * 0.26, 0, 0, TAU); ctx.fill();
+  var pg = ctx.createRadialGradient(cx - r * 0.2, cy - r * 0.2, 2, cx, cy, r);
+  pg.addColorStop(0, '#FFFFFF');
+  pg.addColorStop(1, '#E2DCD0');
+  ctx.fillStyle = pg;
+  ctx.beginPath(); ctx.ellipse(cx, cy + r * 0.16, r, r * 0.42, 0, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#F4EFE4';
+  ctx.beginPath(); ctx.ellipse(cx, cy + r * 0.12, r * 0.82, r * 0.33, 0, 0, TAU); ctx.fill();
+  var i, a;
+  if (id === 'egg') {
+    ctx.fillStyle = '#F2C13E';
+    for (i = 0; i < 5; i++) {
+      a = i * 1.6;
+      ctx.beginPath();
+      ctx.ellipse(cx + Math.cos(a) * r * 0.34, cy + Math.sin(a) * r * 0.12, r * 0.26, r * 0.13, a, 0, TAU);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#D2402F';
+    for (i = 0; i < 4; i++) {
+      a = i * 1.9 + 0.7;
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(a) * r * 0.42, cy + Math.sin(a) * r * 0.16, r * 0.12, 0, TAU);
+      ctx.fill();
+    }
+  } else if (id === 'potato') {
+    ctx.strokeStyle = '#F0E08C'; ctx.lineWidth = r * 0.09; ctx.lineCap = 'round';
+    for (i = 0; i < 7; i++) {
+      a = i * 0.9;
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.5 + (i % 2) * 6, cy + Math.sin(a) * r * 0.16);
+      ctx.quadraticCurveTo(cx, cy + Math.sin(a * 1.7) * r * 0.22, cx + r * 0.5, cy + Math.cos(a) * r * 0.14);
+      ctx.stroke();
+    }
+    ctx.strokeStyle = '#4E9C34'; ctx.lineWidth = r * 0.07;
+    for (i = 0; i < 4; i++) {
+      ctx.beginPath();
+      ctx.moveTo(cx - r * 0.3 + i * r * 0.2, cy - r * 0.16);
+      ctx.lineTo(cx + r * 0.1 + i * r * 0.2, cy + r * 0.16);
+      ctx.stroke();
+    }
+  } else {
+    ctx.fillStyle = '#A05B27';
+    for (i = 0; i < 3; i++) {
+      a = i * 2.1;
+      ctx.save();
+      ctx.translate(cx + Math.cos(a) * r * 0.34, cy + Math.sin(a) * r * 0.1);
+      ctx.rotate(a);
+      ctx.beginPath(); ctx.ellipse(0, 0, r * 0.26, r * 0.13, 0, 0, TAU); ctx.fill();
+      ctx.restore();
+    }
+    ctx.fillStyle = 'rgba(120,60,20,0.35)';
+    ctx.beginPath(); ctx.ellipse(cx, cy + r * 0.2, r * 0.55, r * 0.14, 0, 0, TAU); ctx.fill();
+  }
+  // 热气
+  ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 3;
+  for (i = 0; i < 3; i++) {
+    var bx = cx - 18 + i * 18;
+    ctx.beginPath();
+    ctx.moveTo(bx, cy - r * 0.28);
+    ctx.quadraticCurveTo(bx + 6, cy - r * 0.45, bx, cy - r * 0.62);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawTitle(){
+  drawWall();
+  drawWindow();
+  drawRail();
+  drawShelf();
+  drawLightBand();
+  ctx.fillStyle = 'rgba(46,26,12,0.30)';
+  ctx.fillRect(0, 0, W, H);
+
+  var TL = titleLayout();
+  var titleY = clamp(TL.y0 - 116, 96, 230);
+  var tg = ctx.createLinearGradient(0, 0, 0, titleY + 76);
+  tg.addColorStop(0, 'rgba(30,18,8,0.62)');
+  tg.addColorStop(0.7, 'rgba(30,18,8,0.34)');
+  tg.addColorStop(1, 'rgba(30,18,8,0)');
+  ctx.fillStyle = tg;
+  ctx.fillRect(0, 0, W, titleY + 76);
+  // 标题
+  ctx.save();
+  ctx.textAlign = 'center';
+  setFont(46, 'bold');
+  ctx.fillStyle = 'rgba(40,20,8,0.45)';
+  ctx.fillText('今天做点什么', W / 2 + 2, titleY + 3);
+  ctx.fillStyle = '#FFF4DE';
+  ctx.fillText('今天做点什么', W / 2, titleY);
+  ctx.restore();
+  tx('用手指，认真做一道菜', W / 2, titleY + 44, 19, 'rgba(255,232,200,0.72)', 'center');
+
+  var i;
+  for (i = 0; i < 3; i++) {
+    var d = DISHES[i];
+    var cy = TL.y0 + i * (TL.ch + TL.gap);
+    var rec = save.dishes[d.id] || { plays: 0, best: '-' };
+    ctx.save();
+    ctx.shadowColor = 'rgba(20,10,4,0.35)';
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetY = 6;
+    ctx.fillStyle = '#FBF0DA';
+    rr(ctx, TL.x0, cy, TL.cw, TL.ch, 24); ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(200,160,110,0.7)';
+    ctx.lineWidth = 2;
+    rr(ctx, TL.x0, cy, TL.cw, TL.ch, 24); ctx.stroke();
+    // 左侧图标区
+    ctx.fillStyle = 'rgba(240,220,190,0.55)';
+    rr(ctx, TL.x0 + 14, cy + 14, TL.ch - 28, TL.ch - 28, 18); ctx.fill();
+    drawDishIcon(d.icon, TL.x0 + 14 + (TL.ch - 28) / 2, cy + TL.ch / 2 - 6, 44);
+    // 文字
+    var tx0 = TL.x0 + TL.ch + 6;
+    tx(d.name, tx0, cy + 48, 30, '#4A3226', 'left', 'bold');
+    drawStars(tx0 + 2, cy + 82, d.stars, 20);
+    tx(d.tag, tx0 + 78, cy + 82, 15, '#A07048', 'left');
+    tx('已做 ' + rec.plays + ' 次', tx0, cy + 112, 15, '#8A7058', 'left');
+    if (rec.best !== '-') {
+      tx('最好 ' + rec.best, tx0 + 110, cy + 112, 15, '#B8863C', 'left', 'bold');
+    }
+    // 右箭头
+    ctx.strokeStyle = 'rgba(150,110,70,0.8)';
+    ctx.lineWidth = 4; ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(TL.x0 + TL.cw - 46, cy + TL.ch / 2 - 12);
+    ctx.lineTo(TL.x0 + TL.cw - 34, cy + TL.ch / 2);
+    ctx.lineTo(TL.x0 + TL.cw - 46, cy + TL.ch / 2 + 12);
+    ctx.stroke();
+  }
+
+  // 底部面板
+  drawTitlePanel();
+
+  // 提示
+  tx('完成后可开一个厨房盲盒', W / 2, TL.panelTop - 34, 16, 'rgba(255,236,205,0.62)', 'center');
+  drawCat();
+}
+
+function drawTitlePanel(){
+  var TL = titleLayout();
+  var y = TL.panelTop, x = 30, w = W - 60, h = 142;
+  ctx.save();
+  ctx.fillStyle = 'rgba(28,18,10,0.62)';
+  rr(ctx, x, y, w, h, 22); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,220,170,0.22)'; ctx.lineWidth = 2;
+  rr(ctx, x, y, w, h, 22); ctx.stroke();
+  ctx.restore();
+
+  var li = levelInfo();
+  var pct = li.max ? 1 : clamp((save.xp - li.cur) / (li.next - li.cur), 0, 1);
+  tx(li.name, x + 26, y + 34, 22, '#FFD98A', 'left', 'bold');
+  tx('锅气 ' + save.xp + (li.max ? '' : ' / ' + li.next), x + 26, y + 62, 15, 'rgba(255,235,205,0.75)', 'left');
+  // 进度条
+  var bw = 300, bx = x + 26, by = y + 78;
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  rr(ctx, bx, by, bw, 14, 7); ctx.fill();
+  if (pct > 0) {
+    var g = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+    g.addColorStop(0, '#FFC46A');
+    g.addColorStop(1, '#E8734A');
+    ctx.fillStyle = g;
+    rr(ctx, bx, by, Math.max(14, bw * pct), 14, 7); ctx.fill();
+  }
+  tx('累计完成 ' + save.done + ' 道 · 盲盒 ' + save.box.length + '/12', x + 26, y + 120, 15, 'rgba(255,235,205,0.62)', 'left');
+  if (save.spice) tx('秘制香料 ✔', x + 300, y + 120, 15, '#FFD98A', 'left', 'bold');
+
+  // 导出按钮
+  var er = exportRect();
+  ctx.save();
+  ctx.fillStyle = 'rgba(255,235,205,0.14)';
+  rr(ctx, er.x, er.y, er.w, er.h, 14); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,220,170,0.4)'; ctx.lineWidth = 2;
+  rr(ctx, er.x, er.y, er.w, er.h, 14); ctx.stroke();
+  ctx.restore();
+  tx('导出本页源码', er.x + er.w / 2, er.y + er.h / 2, 16, '#FFE6C2', 'center', 'bold');
+}
+
+/* ============ 难度弹层 ============ */
+var DIFF_OPTS = [
+  { id: 'easy', n: '轻松', d: '判定窗口宽 1.4 倍 · 不会焦糊', c: '#7FCB74' },
+  { id: 'normal', n: '标准', d: '标准判定窗口 · 正常焦糊', c: '#F2B33C' },
+  { id: 'hard', n: '挑战', d: '窗口 0.75 倍 · 焦糊更快 · 评分更严', c: '#EE7B5A' }
+];
+function diffPanel(){
+  return { x: W / 2 - 280, y: H / 2 - 230, w: 560, h: 460 };
+}
+function diffOptionRect(i){
+  var p = diffPanel();
+  return { x: p.x + 34, y: p.y + 108 + i * 96, w: p.w - 68, h: 84 };
+}
+function diffDown(x, y){
+  var i;
+  for (i = 0; i < 3; i++) {
+    var r = diffOptionRect(i);
+    if (inRect(x, y, r.x, r.y, r.w, r.h)) {
+      sfx('tap');
+      startCook(G.diffDish.id, DIFF_OPTS[i].id);
+      return;
+    }
+  }
+  var p = diffPanel();
+  if (!inRect(x, y, p.x, p.y, p.w, p.h)) { G.diffOpen = false; G.diffDish = null; }
+}
+function drawDiff(){
+  ctx.fillStyle = 'rgba(16,10,6,0.62)';
+  ctx.fillRect(0, 0, W, H);
+  var p = diffPanel();
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.45)';
+  ctx.shadowBlur = 30;
+  ctx.fillStyle = '#FBF2E0';
+  rr(ctx, p.x, p.y, p.w, p.h, 26); ctx.fill();
+  ctx.restore();
+  tx(G.diffDish ? G.diffDish.name : '', p.x + p.w / 2, p.y + 44, 28, '#4A3226', 'center', 'bold');
+  tx('选个难度', p.x + p.w / 2, p.y + 78, 16, '#9A7B58', 'center');
+  var i;
+  for (i = 0; i < 3; i++) {
+    var o = DIFF_OPTS[i], r = diffOptionRect(i);
+    ctx.save();
+    ctx.fillStyle = 'rgba(240,225,200,0.85)';
+    rr(ctx, r.x, r.y, r.w, r.h, 18); ctx.fill();
+    ctx.strokeStyle = o.c; ctx.lineWidth = 2.5;
+    rr(ctx, r.x, r.y, r.w, r.h, 18); ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = o.c;
+    rr(ctx, r.x + 14, r.y + 20, 70, 44, 12); ctx.fill();
+    tx(o.n, r.x + 49, r.y + 42, 20, '#FFF8EC', 'center', 'bold');
+    tx(o.d, r.x + 100, r.y + 42, 16, '#6A523C', 'left');
+  }
+  tx('点空白处取消', p.x + p.w / 2, p.y + p.h - 26, 14, '#A08A70', 'center');
+}
+
+/* ============ 结算 ============ */
+var GRADE_COLOR = { S: '#E8A02A', A: '#3E9E63', B: '#4A7FB5', C: '#8A8078' };
+function resultCard(){
+  return { x: W / 2 - 280, y: (H - 740) / 2, w: 560, h: 740 };
+}
+function resultBtnRect(i){
+  var c = resultCard();
+  var w = 150, gap = 15, x0 = c.x + 40;
+  return { x: x0 + i * (w + gap), y: c.y + 664, w: w, h: 64 };
+}
+function resultBoxRect(){
+  var c = resultCard();
+  return { x: c.x + 40, y: c.y + 528, w: c.w - 80, h: 56 };
+}
+function dormUnlocked(){ return save.done >= 2; }
+function resultDown(x, y){
+  if (G.boxOpen) {
+    var c = resultCard();
+    if (!inRect(x, y, c.x + 40, c.y + 300, c.w - 80, 260)) G.boxOpen = null;
+    else G.boxOpen = null;
+    sfx('tap');
+    return;
+  }
+  var b0 = resultBtnRect(0), b1 = resultBtnRect(1), b2 = resultBtnRect(2);
+  if (inRect(x, y, b0.x, b0.y, b0.w, b0.h)) {
+    sfx('tap');
+    startCook(G.result.dishId, k.diff);
+    return;
+  }
+  if (inRect(x, y, b1.x, b1.y, b1.w, b1.h)) {
+    sfx('tap');
+    G.screen = 'title'; G.diffOpen = false; k = null; G.place = 'home';
+    return;
+  }
+  if (inRect(x, y, b2.x, b2.y, b2.w, b2.h)) {
+    if (dormUnlocked()) { G.place = 'dorm'; sfx('tap'); startCook(G.result.dishId, k.diff); }
+    else { sfx('bad'); showToast('再完成 ' + (2 - save.done) + ' 道解锁宿舍'); }
+    return;
+  }
+  var br = resultBoxRect();
+  if (inRect(x, y, br.x, br.y, br.w, br.h)) { openBox(); return; }
+}
+
+function openBox(){
+  if (G.result && G.result.boxUsed) { showToast('这一局的盲盒已经开过啦'); sfx('tap'); return; }
+  var pool = [], i;
+  for (i = 0; i < BOX_ITEMS.length; i++) {
+    if (save.box.indexOf(BOX_ITEMS[i].id) < 0) pool.push(BOX_ITEMS[i]);
+  }
+  if (pool.length === 0) { showToast('盲盒已集齐，厨房小物都在你这儿了'); sfx('tap'); return; }
+  var item = pool[rint(0, pool.length - 1)];
+  save.box.push(item.id);
+  writeSave();
+  if (G.result) G.result.boxUsed = true;
+  if (G.result) G.result.boxItem = item;
+  G.boxOpen = item;
+  sfx('box');
+  vib(18);
+}
+
+function drawResult(){
+  var res = G.result;
+  if (!res) return;
+  ctx.fillStyle = 'rgba(16,10,6,0.55)';
+  ctx.fillRect(0, 0, W, H);
+  var c = resultCard();
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.5)';
+  ctx.shadowBlur = 34;
+  ctx.fillStyle = '#FCF4E4';
+  rr(ctx, c.x, c.y, c.w, c.h, 28); ctx.fill();
+  ctx.restore();
+  // 顶部色带
+  ctx.save();
+  rr(ctx, c.x, c.y, c.w, 96, 28); ctx.clip();
+  var g = ctx.createLinearGradient(c.x, c.y, c.x + c.w, c.y + 96);
+  g.addColorStop(0, '#F3C97E');
+  g.addColorStop(1, '#E79A54');
+  ctx.fillStyle = g;
+  ctx.fillRect(c.x, c.y, c.w, 96);
+  ctx.restore();
+  tx(res.dishName, c.x + c.w / 2, c.y + 46, 28, '#4A2C12', 'center', 'bold');
+  tx('今日 · ' + (res.place === 'dorm' ? '宿舍' : '自家厨房'), c.x + c.w / 2, c.y + 76, 14, 'rgba(74,44,18,0.7)', 'center');
+
+  // 评级
+  var gc = GRADE_COLOR[res.grade] || '#8A8078';
+  ctx.save();
+  ctx.shadowColor = gc;
+  ctx.shadowBlur = 22;
+  ctx.strokeStyle = gc;
+  ctx.lineWidth = 5;
+  ctx.beginPath(); ctx.arc(c.x + c.w / 2, c.y + 168, 56, 0, TAU); ctx.stroke();
+  ctx.restore();
+  tx(res.grade, c.x + c.w / 2, c.y + 170, 72, gc, 'center', 'bold');
+
+  tx('总分 ' + Math.round(res.total) + ' · 用时 ' + Math.round(res.sec) + ' 秒', c.x + c.w / 2, c.y + 246, 21, '#5A4130', 'center', 'bold');
+
+  // 分项
+  var labels = ['火候', '调味', '刀工', '翻炒', '卖相'];
+  var vals = [res.fire, res.season, res.cut, res.stir, res.look];
+  var i, by = c.y + 278;
+  for (i = 0; i < 5; i++) {
+    var yy = by + i * 34;
+    tx(labels[i], c.x + 44, yy + 9, 16, '#6A523C', 'left');
+    var bx = c.x + 106, bw = 330;
+    ctx.fillStyle = 'rgba(180,160,135,0.28)';
+    rr(ctx, bx, yy, bw, 16, 8); ctx.fill();
+    var v = clamp(vals[i], 0, 100);
+    if (v > 0) {
+      var gg = ctx.createLinearGradient(bx, 0, bx + bw, 0);
+      gg.addColorStop(0, v >= 80 ? '#7FCB74' : (v >= 55 ? '#F2C05C' : '#E8886A'));
+      gg.addColorStop(1, v >= 80 ? '#4FA45A' : (v >= 55 ? '#D99A38' : '#CC6248'));
+      ctx.fillStyle = gg;
+      rr(ctx, bx, yy, Math.max(16, bw * v / 100), 16, 8); ctx.fill();
+    }
+    tx('' + Math.round(v), c.x + 452, yy + 9, 16, '#5A4130', 'left', 'bold');
+  }
+
+  // 评语
+  tx(res.comments[0] || '', c.x + 44, c.y + 442, 15, '#7A6250', 'left');
+  tx(res.comments[1] || '', c.x + 44, c.y + 466, 15, '#7A6250', 'left');
+
+  // 锅气
+  tx('+锅气 ' + res.xpGain, c.x + 44, c.y + 492, 18, '#C98430', 'left', 'bold');
+  var li = levelInfo();
+  tx(li.name + (li.max ? '' : ' · 还差 ' + (li.next - save.xp)), c.x + 180, c.y + 492, 15, '#9A7B58', 'left');
+  if (res.levelUp) tx('升级：' + res.levelUp + '！', c.x + 400, c.y + 492, 15, '#C98430', 'left', 'bold');
+
+  // 盲盒按钮
+  var br = resultBoxRect();
+  ctx.save();
+  var bg = ctx.createLinearGradient(0, br.y, 0, br.y + br.h);
+  bg.addColorStop(0, '#F6D9A0');
+  bg.addColorStop(1, '#E9B26A');
+  ctx.fillStyle = bg;
+  rr(ctx, br.x, br.y, br.w, br.h, 16); ctx.fill();
+  ctx.strokeStyle = 'rgba(180,120,50,0.55)';
+  ctx.lineWidth = 2;
+  rr(ctx, br.x, br.y, br.w, br.h, 16); ctx.stroke();
+  ctx.restore();
+  var boxLabel = res.boxItem ? ('已开出 · ' + res.boxItem.n + '  ' + save.box.length + '/12')
+    : ('厨房盲盒  ' + save.box.length + '/12');
+  // 小礼盒图标
+  ctx.fillStyle = '#B07030';
+  rr(ctx, br.x + 108, br.y + 18, 20, 20, 3); ctx.fill();
+  ctx.fillStyle = '#F5D9A8';
+  ctx.fillRect(br.x + 108, br.y + 26, 20, 4);
+  ctx.fillRect(br.x + 116, br.y + 18, 4, 20);
+  tx(boxLabel, br.x + br.w / 2 + 12, br.y + br.h / 2, 18, '#6A4118', 'center', 'bold');
+
+  // 贴士
+  tx('厨房小贴士', c.x + 44, c.y + 600, 14, '#B09070', 'left', 'bold');
+  var tip = res.tip || '';
+  drawWrap(tip, c.x + 44, c.y + 622, c.w - 88, 17, '#7A6250', 2);
+
+  // 三个钩子
+  var names = ['再来一次', '换一道', '去宿舍'];
+  for (i = 0; i < 3; i++) {
+    var r = resultBtnRect(i);
+    var enabled = (i < 2) || dormUnlocked();
+    ctx.save();
+    if (enabled) {
+      var gg2 = ctx.createLinearGradient(0, r.y, 0, r.y + r.h);
+      if (i === 2) { gg2.addColorStop(0, '#8FD9A0'); gg2.addColorStop(1, '#4FA36A'); }
+      else { gg2.addColorStop(0, '#F0B96A'); gg2.addColorStop(1, '#D98C4A'); }
+      ctx.fillStyle = gg2;
+    } else {
+      ctx.fillStyle = 'rgba(200,190,178,0.55)';
+    }
+    rr(ctx, r.x, r.y, r.w, r.h, 16); ctx.fill();
+    ctx.restore();
+    tx(names[i], r.x + r.w / 2, r.y + (i === 2 && !enabled ? 22 : 32), 18,
+      enabled ? '#3A2410' : 'rgba(255,255,255,0.85)', 'center', 'bold');
+    if (i === 2 && !enabled) {
+      tx('再完成 ' + Math.max(0, 2 - save.done) + ' 道解锁', r.x + r.w / 2, r.y + 46, 12, 'rgba(255,255,255,0.9)', 'center');
+    }
+  }
+
+  // 连做提示
+  if (res.spice) tx('连做 3 次成功，解锁秘制香料！', c.x + 44, c.y + 514, 14, '#B0602A', 'left', 'bold');
+  else if (save.streak > 0) tx('连续 ' + save.streak + ' 次 B 以上，再 ' + Math.max(0, 3 - save.streak) + ' 次解锁秘制香料', c.x + 44, c.y + 514, 13, '#A08870', 'left');
+
+  if (G.boxOpen) drawBoxPopup(G.boxOpen);
+}
+
+function drawWrap(s, x, y, maxW, lh, col, maxLines){
+  setFont(15);
+  var line = '', lines = [], i;
+  for (i = 0; i < s.length; i++) {
+    var t = line + s.charAt(i);
+    if (ctx.measureText(t).width > maxW) {
+      lines.push(line);
+      line = s.charAt(i);
+      if (lines.length >= (maxLines || 2)) break;
+    } else {
+      line = t;
+    }
+  }
+  if (lines.length < (maxLines || 2) && line) lines.push(line);
+  for (i = 0; i < lines.length; i++) {
+    tx(lines[i], x, y + i * lh, 15, col, 'left');
+  }
+}
+
+function drawBoxPopup(item){
+  var c = resultCard();
+  var px = c.x + 40, py = c.y + 250, pw = c.w - 80, ph = 300;
+  ctx.save();
+  ctx.fillStyle = 'rgba(16,10,6,0.55)';
+  ctx.fillRect(0, 0, W, H);
+  ctx.shadowColor = 'rgba(0,0,0,0.5)';
+  ctx.shadowBlur = 24;
+  ctx.fillStyle = '#FFF8EA';
+  rr(ctx, px, py, pw, ph, 22); ctx.fill();
+  ctx.restore();
+  tx('开出一个', px + pw / 2, py + 44, 16, '#A08870', 'center');
+  // 图标
+  ctx.save();
+  ctx.translate(px + pw / 2, py + 116);
+  ctx.fillStyle = '#F3D9A8';
+  ctx.beginPath(); ctx.arc(0, 0, 44, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#C98430';
+  rr(ctx, -14, -20, 28, 40, 6); ctx.fill();
+  ctx.fillStyle = '#FFF0D0';
+  rr(ctx, -10, -14, 20, 12, 3); ctx.fill();
+  ctx.restore();
+  tx(item.n, px + pw / 2, py + 192, 26, '#4A3226', 'center', 'bold');
+  drawWrap(item.d, px + 40, py + 230, pw - 80, 22, '#7A6250', 2);
+  tx('点一下继续', px + pw / 2, py + ph - 22, 14, '#B0A090', 'center');
+}
+
+/* ============ 渲染主流程 ============ */
+function drawScene(){
+  drawWall();
+  drawWindow();
+  drawRail();
+  drawShelf();
+  drawLightBand();
+  drawBoard();
+  drawBasin();
+  drawStove();
+  drawWok();
+  drawAllProps();
+  drawKnobs();
+  drawHeldProp();
+  drawParticles();
+  drawFloats();
+  drawCat();
+  if (G.screen === 'cook') {
+    drawHUD();
+    drawStrip();
+    drawHint();
+    drawServe();
+    if (G.idle > 3.5 && drag.mode === '') drawGhost();
+  }
+}
+
+function drawToast(){
+  var a = clamp(toast.life / 0.4, 0, 1);
+  setFont(16, 'bold');
+  var tw = ctx.measureText(toast.s).width;
+  var bw = tw + 48, bh = 46;
+  var bx = W / 2 - bw / 2, by = 150;
+  ctx.save();
+  ctx.globalAlpha = a;
+  ctx.fillStyle = 'rgba(40,24,12,0.86)';
+  rr(ctx, bx, by, bw, bh, 23); ctx.fill();
+  ctx.strokeStyle = 'rgba(255,200,120,0.6)'; ctx.lineWidth = 2;
+  rr(ctx, bx, by, bw, bh, 23); ctx.stroke();
+  tx(toast.s, W / 2, by + bh / 2 + 1, 16, '#FFE6BC', 'center', 'bold');
+  ctx.restore();
+}
+
+function render(){
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.clearRect(0, 0, W, H);
+  var m = 0;
+  if (shakeT > 0) m = shakeMag * clamp(shakeT / 0.3, 0, 1);
+  ctx.save();
+  if (m > 0) ctx.translate(rnd(-m, m), rnd(-m, m));
+  if (G.screen === 'title') {
+    drawTitle();
+  } else {
+    drawScene();
+  }
+  ctx.restore();
+  if (G.diffOpen) drawDiff();
+  if (G.screen === 'result') drawResult();
+  if (toast.life > 0) drawToast();
+}
+
+/* ============ 导出源码 ============ */
+function exportSrc(){
+  try {
+    var html = document.documentElement.outerHTML;
+    var blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = 'today-cook.html';
+    document.body.appendChild(a);
+    if (a.click) a.click();
+    setTimeout(function(){
+      try { document.body.removeChild(a); URL.revokeObjectURL(url); } catch (e) {}
+    }, 1200);
+    showToast('已导出本页源码');
+  } catch (e) {
+    showToast('导出失败，请长按保存页面');
+  }
+}
+
+/* ============ 主循环 ============ */
+function loop(ts){
+  var t = (typeof ts === 'number') ? ts : tf();
+  var dt = G.lastT ? (t - G.lastT) / 1000 : 0.016;
+  G.lastT = t;
+  if (dt < 0) dt = 0;
+  if (dt > 0.05) dt = 0.05;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+
+function boot(){
+  loadSave();
+  resizeCanvas();
+  window.addEventListener('resize', function(){ resizeCanvas(); }, false);
+  window.addEventListener('orientationchange', function(){ setTimeout(function(){ resizeCanvas(); }, 120); }, false);
+  cv.addEventListener('pointerdown', function(e){ onDown(e); }, false);
+  cv.addEventListener('pointermove', function(e){ onMove(e); }, false);
+  cv.addEventListener('pointerup', function(e){ onUp(e); }, false);
+  cv.addEventListener('pointercancel', function(e){ onUp(e); }, false);
+  window.addEventListener('pointerup', function(e){ if (ptr.down) onUp(e); }, false);
+  window.addEventListener('pointercancel', function(e){ if (ptr.down) onUp(e); }, false);
+  cv.addEventListener('contextmenu', function(e){ if (e.preventDefault) e.preventDefault(); return false; }, false);
+  G.lastT = 0;
+  requestAnimationFrame(loop);
+}
+
+boot();
+
+})();
+</script>
+</body>
+</html>
