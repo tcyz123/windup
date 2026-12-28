@@ -168,8 +168,14 @@ function sndPop(){
   tone(420,900,0.08,0.1,'square');
 }
 function sndBonk(){ tone(240,140,0.14,0.12,'square'); }
+function sndPick(){ tone(660,880,0.07,0.08,'triangle'); nz(0.05,4200,2,0.05,'highpass'); }
+function sndPutBack(){ tone(320,240,0.1,0.07,'triangle'); }
 
-function buzz(p){ try{ if (navigator.vibrate) navigator.vibrate(p); }catch(e){} }
+function buzz(p){
+  var ok=false;
+  try{ if (navigator.vibrate){ navigator.vibrate(p); ok=true; } }catch(e){}
+  if (!ok){ shake(2.2); }
+}
 
 /* ================= FX ================= */
 var fx = { parts:[], words:[], shake:0, flash:0 };
@@ -333,7 +339,7 @@ function reset(){
     cook:0, toss:0, salt:0, sugar:0,
     lift:0, tilt:0, serveT:0, serveP:0,
     score:0, scoreShow:0, comment:'', sub:null, rate:'',
-    lastToss:0, lastSpr:0, lastQuip:0, sinceAct:0, handT:0,
+    lastToss:0, lastSpr:0, lastQuip:0, sinceAct:0, handT:0, hold:null, tapT:0,
     idleWarn:0,
     pieces: makePieces()
   };
@@ -413,12 +419,12 @@ function ignite(){
   word('滋啦——', R.wx, R.cy-R.ry-40, {size:54, col:'#ffd98a'});
 }
 
-function pourOil(){
+function pourOil(px,py){
   if (g.phase!=='play' || g.oil) return;
   g.oil=true; g.pourTemp=g.temp; g.oilAmt=0; g.oilTilt=1;
   sndPour(); buzz(24); shake(2);
   // 油流
-  var ox = R.items.oil.x, oy = R.items.oil.y - 40;
+  var ox = (px!==undefined?px-16:R.items.oil.x), oy = (py!==undefined?py-26:R.items.oil.y-40);
   for (var i=0;i<9;i++){
     part({type:'drop', x:ox+30, y:oy, vx:52+rnd()*30, vy:-10+rnd()*20,
           life:0.55, max:0.55, r:2.5+rnd()*2, col:'#e8b64a'});
@@ -428,7 +434,7 @@ function pourOil(){
   catSay('油来了喵');
 }
 
-function addEgg(){
+function addEgg(px,py){
   if (g.phase!=='play' || g.egg) return;
   if (!g.oil){
     sndBonk(); buzz(14); word('先放油!', R.wx, R.cy-60, {size:36, col:'#ffb3a0'});
@@ -436,12 +442,12 @@ function addEgg(){
   }
   g.egg=true; g.eggTemp=g.temp; g.eggCook=0.02; g.eggT=1;
   sndCrack(); buzz([18,26,18]); shake(4);
-  var it = R.items.egg;
-  burstShell(it.x, it.y-40);
+  var bx = (px!==undefined?px:R.items.egg.x), by = (py!==undefined?py:R.items.egg.y);
+  burstShell(bx, by-20);
   sndEggSizzle();
   burstDrops(R.wx, R.cy+6, 14, '#fff6d8', 120);
   burstSteam(R.wx, R.cy, 5);
-  word('咔嚓!', it.x+10, it.y-70, {size:44, col:'#fff2c8'});
+  word('咔嚓!', bx+10, by-60, {size:44, col:'#fff2c8'});
   setTimeout(function(){
     if (!g || g.phase==='result') return;
     word('哗啦——', R.wx, R.cy-40, {size:50, col:'#ffd88a'});
@@ -449,7 +455,7 @@ function addEgg(){
   flash(0.12);
 }
 
-function addTomato(){
+function addTomato(px,py){
   if (g.phase!=='play' || g.tomato) return;
   if (!g.egg){
     sndBonk(); buzz(14); word('先炒蛋!', R.wx, R.cy-60, {size:34, col:'#ffb3a0'});
@@ -475,14 +481,15 @@ function toss(){
   if (g.toss===6) catSay('颠得不错喵');
 }
 
-function sprinkle(kind, amount){
+function sprinkle(kind, amount, px, py){
   if (!g || g.phase!=='play') return;
   if (kind==='salt') g.salt = clamp(g.salt+amount,0,1);
   else g.sugar = clamp(g.sugar+amount,0,1);
   var t = performance.now();
   var it = R.items[kind];
+  var gx = (px!==undefined?px:it.x), gy = (py!==undefined?py:it.y);
   for (var i=0;i<3;i++){
-    part({type:'grain', x:it.x+(rnd()-0.5)*14, y:it.y+10,
+    part({type:'grain', x:gx+(rnd()-0.5)*14, y:gy+10,
           vx:40+rnd()*30, vy:-40+rnd()*30, life:0.75, max:0.75,
           r:1.6+rnd()*1.4, col:'#fffdf2'});
   }
@@ -648,36 +655,92 @@ function onDown(x,y){
   }
 
   var it = R.items;
-  if (hitRect(x,y,it.oil)){ pourOil(); return; }
-  if (hitRect(x,y,it.egg)){ addEgg(); return; }
-  if (hitRect(x,y,it.tomato)){ addTomato(); return; }
-  if (hitRect(x,y,it.salt,10)){
-    sndGrain(); buzz(6);
-    drag={mode:'salt', lastX:x, acc:0};
-    return;
-  }
-  if (hitRect(x,y,it.sugar,10)){
-    sndGrain(); buzz(6);
-    drag={mode:'sugar', lastX:x, acc:0};
-    return;
-  }
+  if (hitRect(x,y,it.oil)){ pickUp('oil',x,y); return; }
+  if (hitRect(x,y,it.egg)){ pickUp('egg',x,y); return; }
+  if (hitRect(x,y,it.tomato)){ pickUp('tomato',x,y); return; }
+  if (hitRect(x,y,it.salt,10)){ pickUp('salt',x,y); return; }
+  if (hitRect(x,y,it.sugar,10)){ pickUp('sugar',x,y); return; }
   if (inWok(x,y)){ drag={mode:'toss', lastX:x, acc:0}; return; }
   drag={mode:'none', lastX:x, acc:0};
 }
 
 function onMove(x,y){
-  if (!drag || !g || g.phase!=='play') return;
+  if (!g || g.phase!=='play') return;
   g.sinceAct = 0;
+  if (g.hold){ holdMove(x,y); return; }
+  if (!drag) return;
   var dx = x - drag.lastX;
   if (drag.mode==='toss'){
     drag.acc += Math.abs(dx);
     if (drag.acc>100){ drag.acc=0; toss(); }
-  } else if (drag.mode==='salt' || drag.mode==='sugar'){
-    if (dx<0) sprinkle(drag.mode, (-dx)/430);
   }
   drag.lastX = x;
 }
-function onUp(){ drag=null; }
+
+function overPan(x,y){
+  var dx=(x-R.wx)/(R.rx*0.95), dy=(y-R.cy-12)/(R.ry*1.05);
+  return dx*dx+dy*dy<1;
+}
+
+function pickUp(kind,x,y){
+  if (g.hold || g.phase!=='play') return;
+  if ((kind==='egg'&&g.egg)||(kind==='tomato'&&g.tomato)||(kind==='oil'&&g.oil)){
+    sndBonk(); buzz(6); return;
+  }
+  var it=R.items[kind];
+  g.hold={kind:kind, x:x, y:y, rot:0, home:{x:it.x,y:it.y},
+          phase:'held', t:0, done:false, crack:0, move:0,
+          fromX:x, fromY:y};
+  sndPick(); buzz(8);
+  shake(1.5);
+  word('拿起来了', x, y-72, {size:24, col:'#fff6dc', life:0.55, vy:-26});
+}
+
+function holdMove(x,y){
+  var h=g.hold; if (!h || h.phase!=='held') return;
+  var dx=x-h.x;
+  h.move += Math.abs(dx)+Math.abs(y-h.y);
+  h.rot = clamp(h.rot + dx*0.006, -0.55, 0.55);
+  h.x=x; h.y=y;
+  if (overPan(x,y)){
+    if (h.kind==='oil' && !g.oil){ pourOil(x,y); h.done=true; h.phase='back'; h.t=0; }
+    else if (h.kind==='tomato' && !g.tomato && h.move>18){ addTomato(x,y); h.done=true; h.phase='back'; h.t=0; }
+    else if (h.kind==='salt') sprinkle('salt', Math.abs(dx)/380, x, y);
+    else if (h.kind==='sugar') sprinkle('sugar', Math.abs(dx)/380, x, y);
+  }
+}
+
+function endHold(){
+  var h=g.hold; if (!h) return;
+  if (h.phase!=='held') return;
+  if (h.move<14){
+    // 轻点：自动飞向锅里
+    h.phase='auto'; h.t=0; sndPick();
+    return;
+  }
+  if (overPan(h.x,h.y)){
+    if (h.kind==='oil' && !g.oil) pourOil(h.x,h.y);
+    if (h.kind==='egg' && !g.egg) addEgg(h.x,h.y);
+    if (h.kind==='tomato' && !g.tomato) addTomato(h.x,h.y);
+  } else {
+    sndPutBack();
+  }
+  h.phase='back'; h.t=0;
+}
+
+function applyHoldAtPan(h){
+  var x=R.wx, y=R.cy-R.ry*0.2;
+  if (h.kind==='oil' && !g.oil) pourOil(x,y);
+  else if (h.kind==='egg' && !g.egg) addEgg(x,y);
+  else if (h.kind==='tomato' && !g.tomato) addTomato(x,y);
+  else if (h.kind==='salt') sprinkle('salt',0.06,x,y);
+  else if (h.kind==='sugar') sprinkle('sugar',0.06,x,y);
+}
+
+function onUp(){
+  drag=null;
+  if (g && g.hold) endHold();
+}
 
 /* ================= 场景绘制 ================= */
 function paintChips(x,y,w,h,seed,n){
@@ -1585,6 +1648,40 @@ function hintTarget(){
   return null;
 }
 
+function drawItemByKind(kind){
+  if (kind==='egg') drawEggItem();
+  else if (kind==='tomato') drawTomatoItem();
+  else if (kind==='oil') drawOilBottle();
+  else if (kind==='salt') drawSaltBottle();
+  else drawSugarBottle();
+}
+
+function drawHold(){
+  var h=g.hold; if (!h) return;
+  var it=R.items[h.kind];
+  ctx.beginPath();
+  ctx.ellipse(h.x+6, R.counterY+76, 32, 9, 0, 0, 6.283);
+  ctx.fillStyle='rgba(0,0,0,0.22)'; ctx.fill();
+
+  if (h.phase!=='back') drawHand(h.x+18, h.y+52, 0.3, 0.95, 0.95);
+
+  ctx.save();
+  ctx.translate(h.x,h.y);
+  ctx.rotate(h.rot);
+  ctx.translate(-it.x,-it.y);
+  drawItemByKind(h.kind);
+  ctx.restore();
+
+  if (h.kind==='oil' && h.phase==='held' && overPan(h.x,h.y)){
+    ctx.strokeStyle='rgba(232,182,74,0.8)';
+    ctx.lineWidth=5; ctx.lineCap='round';
+    ctx.beginPath();
+    ctx.moveTo(h.x+16,h.y-6);
+    ctx.lineTo(R.wx+16,R.cy+2);
+    ctx.stroke();
+  }
+}
+
 function drawHint(){
   if (!g || g.phase!=='play' || g.sinceAct<3.2) return;
   if (serveAvailable() && g.tomato && g.cook>=0.7) return;
@@ -1738,6 +1835,40 @@ function update(dt){
     if (ht && ht.type==='swipe') g.tilt = Math.sin(nowSec*4)*0.042;
   }
 
+  // 手上的东西
+  if (g.hold){
+    var hd=g.hold;
+    if (hd.phase==='held'){
+      if (hd.kind==='egg' && overPan(hd.x,hd.y) && !g.egg){
+        hd.crack += dt;
+        if (hd.crack>0.4){ addEgg(hd.x,hd.y); hd.done=true; hd.phase='back'; hd.t=0; }
+      }
+      if (hd.kind==='oil' && overPan(hd.x,hd.y) && !g.oil && rnd()<dt*45){
+        part({type:'drop', x:hd.x+12, y:hd.y-6, vx:(R.wx-hd.x)*1.1,
+              vy:120+rnd()*60, life:0.45, max:0.45, r:2.4, col:'#e8b64a'});
+      }
+      if ((hd.kind==='salt'||hd.kind==='sugar') && overPan(hd.x,hd.y) && rnd()<dt*24){
+        part({type:'grain', x:hd.x+6, y:hd.y+14, vx:(R.wx-hd.x)*0.9,
+              vy:90+rnd()*50, life:0.7, max:0.7, r:1.8, col:'#fffdf2'});
+      }
+    } else if (hd.phase==='auto'){
+      hd.t += dt;
+      var ka=clamp(hd.t/0.4,0,1);
+      var ea=ka<0.5?2*ka*ka:1-Math.pow(-2*ka+2,2)/2;
+      hd.x=lerp(hd.fromX,R.wx,ea);
+      hd.y=lerp(hd.fromY,R.cy-R.ry*0.1,ea);
+      hd.rot=Math.sin(ka*Math.PI)*0.5;
+      if (ka>=1){ applyHoldAtPan(hd); hd.phase='back'; hd.t=0; }
+    } else if (hd.phase==='back'){
+      hd.t += dt;
+      var kb=clamp(hd.t/0.32,0,1);
+      hd.x=lerp(hd.x,hd.home.x,0.18+0.4*kb);
+      hd.y=lerp(hd.y,hd.home.y,0.18+0.4*kb);
+      hd.rot*=0.88;
+      if (kb>=1){ g.hold=null; }
+    }
+  }
+
   // 猫
   cat.react = Math.max(0, cat.react - dt*0.7);
   cat.jump = Math.max(0, cat.jump - dt*2.2);
@@ -1748,7 +1879,7 @@ function update(dt){
   // 空闲吐槽
   if (g.phase==='play' && g.fire){
     g.idleWarn += dt;
-    var need = (!g.oil)?'油瓶在等你喵':(!g.egg?'打蛋啊喵':(!g.tomato?'番茄呢喵':'翻炒两下喵'));
+    var need = (!g.oil)?'把油拖过去喵':(!g.egg?'蛋拖进锅喵':(!g.tomato?'番茄拿过来喵':'翻炒两下喵'));
     if (g.idleWarn>6.5){
       g.idleWarn = 0;
       catSay(need);
@@ -1802,11 +1933,13 @@ function render(){
   drawFxParts();
   drawCat();
 
-  drawEggItem();
-  drawTomatoItem();
-  drawOilBottle();
-  drawSaltBottle();
-  drawSugarBottle();
+  var hk = g.hold ? g.hold.kind : null;
+  if (hk!=='egg') drawEggItem();
+  if (hk!=='tomato') drawTomatoItem();
+  if (hk!=='oil') drawOilBottle();
+  if (hk!=='salt') drawSaltBottle();
+  if (hk!=='sugar') drawSugarBottle();
+  drawHold();
 
   drawHint();
   drawCookingHand();
@@ -1848,7 +1981,7 @@ function bind(){
     var p=pos(e); onDown(p.x,p.y);
   });
   cvs.addEventListener('mousemove', function(e){
-    if (!drag) return;
+    if (!drag && !(g && g.hold)) return;
     var p=pos(e); onMove(p.x,p.y);
   });
   window.addEventListener('mouseup', function(){ onUp(); });
