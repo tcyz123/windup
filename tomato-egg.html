@@ -333,7 +333,7 @@ function reset(){
     cook:0, toss:0, salt:0, sugar:0,
     lift:0, tilt:0, serveT:0, serveP:0,
     score:0, scoreShow:0, comment:'', sub:null, rate:'',
-    lastToss:0, lastSpr:0, lastQuip:0,
+    lastToss:0, lastSpr:0, lastQuip:0, sinceAct:0, handT:0,
     idleWarn:0,
     pieces: makePieces()
   };
@@ -361,8 +361,8 @@ function buildLayout(){
   };
   R.plate = {x:476, y:R.counterY+58, r:74};
   R.btn = {x:452, y:H*0.925, r:82};
-  R.card = {x:300, y:H*0.47, w:476, h:640};
-  R.restart = {x:300, y:H*0.47+250, w:238, h:92};
+  R.card = {x:300, y:H*0.47, w:476, h:690};
+  R.restart = {x:300, y:H*0.47+285, w:238, h:84};
   R.cat = {x:36, y:H*0.905};
 }
 
@@ -468,7 +468,7 @@ function toss(){
   var t = performance.now();
   if (t - g.lastToss < 150) return;
   g.lastToss = t;
-  g.toss++; g.lift = 1; g.tilt = (rnd()>0.5?1:-1)*0.055;
+  g.toss++; g.lift = 1; g.tilt = (rnd()>0.5?1:-1)*0.055; g.handT = 0.95;
   sndToss(); buzz(14); shake(3);
   burstDrops(R.wx, R.cy+20, 5, '#c8562a', 70);
   if (g.toss%3===0) word('哗!', R.wx+(rnd()-0.5)*100, R.cy-70, {size:40, col:'#ffe2a0'});
@@ -515,12 +515,12 @@ function calcScore(){
   if (!g.tomato) tS = Math.min(tS,3);
   var heat = oilS+eggS+tS;
 
-  var season = 15*clamp(1-Math.max(0,Math.abs(g.salt-0.33)-0.08)/0.36,0,1)
-             + 15*clamp(1-Math.max(0,Math.abs(g.sugar-0.26)-0.08)/0.36,0,1);
+  var season = 15*clamp(1-Math.max(0,Math.abs(g.salt-0.33)-0.10)/0.42,0,1)
+             + 15*clamp(1-Math.max(0,Math.abs(g.sugar-0.26)-0.10)/0.42,0,1);
 
   var n=g.toss, tf;
-  if (n<=0) tf=0.18;
-  else tf = clamp(n/6,0,1);
+  if (n<=0) tf=0.25;
+  else tf = clamp(n/5,0,1);
   if (n>17) tf *= clamp(1-(n-17)/34,0.5,1);
   if (!g.egg) tf = Math.min(tf,0.12);
   var tossS = 20*tf;
@@ -627,6 +627,7 @@ function inWok(x,y){
 function onDown(x,y){
   initAudio();
   if (!g) return;
+  g.sinceAct = 0;
 
   if (g.phase==='result'){
     if (hitRect(x,y,R.restart,8)) restart();
@@ -666,6 +667,7 @@ function onDown(x,y){
 
 function onMove(x,y){
   if (!drag || !g || g.phase!=='play') return;
+  g.sinceAct = 0;
   var dx = x - drag.lastX;
   if (drag.mode==='toss'){
     drag.acc += Math.abs(dx);
@@ -1287,6 +1289,10 @@ function drawSaltBottle(){
   var sh=q.salt?Math.sin(nowSec*12)*4:0;
   if (q.salt) glowAt(it.x,it.y,46);
   var x=it.x+sh, y=it.y, w=it.w, h=it.h;
+  ctx.save();
+  ctx.translate(x, y+h/2);
+  ctx.rotate((drag && drag.mode==='salt') ? -0.42 : 0);
+  ctx.translate(-x, -(y+h/2));
 
   ctx.beginPath();
   ctx.ellipse(x,y+h/2+3,w*0.55,5,0,0,6.283);
@@ -1306,6 +1312,7 @@ function drawSaltBottle(){
   ctx.font='bold 18px '+FONT;
   ctx.textAlign='center'; ctx.textBaseline='middle';
   ctx.fillText('盐',x,y+14);
+  ctx.restore();
 }
 
 function drawSugarBottle(){
@@ -1313,6 +1320,10 @@ function drawSugarBottle(){
   var sh=q.sugar?Math.sin(nowSec*12+1)*4:0;
   if (q.sugar) glowAt(it.x,it.y,46);
   var x=it.x+sh, y=it.y, w=it.w, h=it.h;
+  ctx.save();
+  ctx.translate(x, y+h/2);
+  ctx.rotate((drag && drag.mode==='sugar') ? -0.42 : 0);
+  ctx.translate(-x, -(y+h/2));
 
   ctx.beginPath();
   ctx.ellipse(x,y+h/2+3,w*0.55,5,0,0,6.283);
@@ -1330,6 +1341,7 @@ function drawSugarBottle(){
   ctx.font='bold 16px '+FONT;
   ctx.textAlign='center'; ctx.textBaseline='middle';
   ctx.fillText('糖',x,y+6);
+  ctx.restore();
 }
 
 /* ---- 猫 ---- */
@@ -1525,6 +1537,96 @@ function subLabel(k,v){
 }
 function subMax(k){ return k==='heat'?40:(k==='season'?30:(k==='toss'?20:10)); }
 
+function drawHand(x,y,rot,scale,alpha){
+  ctx.save();
+  ctx.globalAlpha=clamp(alpha,0,1);
+  ctx.translate(x,y); ctx.rotate(rot); ctx.scale(scale,scale);
+  // 袖口
+  ctx.fillStyle='#4a7899';
+  rr(-17,24,34,54,12); ctx.fill();
+  ctx.strokeStyle='rgba(20,30,40,0.35)'; ctx.lineWidth=2;
+  rr(-17,24,34,54,12); ctx.stroke();
+  ctx.fillStyle='#5f8dab'; rr(-17,24,34,12,6); ctx.fill();
+  // 手指
+  ctx.fillStyle='#f2c69c';
+  for (var i=0;i<4;i++){
+    rr(-13+i*8,-30,7,22,3.5); ctx.fill();
+  }
+  ctx.save(); ctx.rotate(-0.55); rr(-27,-2,8,19,4); ctx.fill(); ctx.restore();
+  // 手掌
+  ctx.beginPath(); ctx.ellipse(0,0,18,22,0,0,6.283); ctx.fill();
+  ctx.strokeStyle='rgba(176,118,78,0.45)'; ctx.lineWidth=1.5;
+  ctx.beginPath(); ctx.ellipse(0,0,18,22,0,0,6.283); ctx.stroke();
+  ctx.restore();
+}
+
+function drawSpatula(x,y,rot,scale,alpha){
+  ctx.save();
+  ctx.globalAlpha=clamp(alpha,0,1);
+  ctx.translate(x,y); ctx.rotate(rot); ctx.scale(scale,scale);
+  ctx.fillStyle='#8a5c2e'; rr(-5,-10,10,104,5); ctx.fill();
+  ctx.fillStyle='rgba(255,240,210,0.18)'; rr(-2,-14,2,86,1); ctx.fill();
+  ctx.fillStyle='#c3bfb6'; rr(-31,82,62,52,10); ctx.fill();
+  ctx.strokeStyle='rgba(55,55,50,0.55)'; ctx.lineWidth=3; rr(-31,82,62,52,10); ctx.stroke();
+  ctx.fillStyle='rgba(60,60,55,0.35)';
+  for (var i=0;i<3;i++){ rr(-15+i*14,95,7,24,3.5); ctx.fill(); }
+  ctx.restore();
+}
+
+function hintTarget(){
+  if (!g || g.phase!=='play') return null;
+  if (!g.oil) return {x:R.items.oil.x, y:R.items.oil.y, type:'tap'};
+  if (!g.egg) return {x:R.items.egg.x, y:R.items.egg.y, type:'tap'};
+  if (g.egg && g.eggCook<0.42) return null;
+  if (!g.tomato) return {x:R.items.tomato.x, y:R.items.tomato.y, type:'tap'};
+  if (g.toss<5) return {x:R.wx, y:R.cy, type:'swipe'};
+  if (g.salt<0.18) return {x:R.items.salt.x, y:R.items.salt.y, type:'tap'};
+  if (g.sugar<0.15) return {x:R.items.sugar.x, y:R.items.sugar.y, type:'tap'};
+  return null;
+}
+
+function drawHint(){
+  if (!g || g.phase!=='play' || g.sinceAct<3.2) return;
+  if (serveAvailable() && g.tomato && g.cook>=0.7) return;
+  var t=hintTarget();
+  if (!t) return;
+  var p=0.5+0.5*Math.sin(nowSec*4);
+  if (t.type==='tap'){
+    ctx.strokeStyle='rgba(255,236,190,'+(0.6-p*0.35)+')';
+    ctx.lineWidth=3;
+    ctx.beginPath(); ctx.arc(t.x,t.y,34+p*15,0,6.283); ctx.stroke();
+    drawHand(t.x+22, t.y-58-p*9, Math.PI+0.22, 0.8, 0.5);
+  } else {
+    var hx=R.wx+Math.sin(nowSec*3)*92;
+    drawHand(hx, R.cy-78, Math.PI*0.88, 0.8, 0.45);
+    ctx.strokeStyle='rgba(255,236,190,0.45)';
+    ctx.lineWidth=5; ctx.lineCap='round';
+    for (var k=-1;k<=1;k+=2){
+      var ax=R.wx+k*128;
+      ctx.beginPath();
+      ctx.moveTo(ax-k*16, R.cy-46);
+      ctx.lineTo(ax, R.cy-46);
+      ctx.lineTo(ax-k*10, R.cy-55);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(ax, R.cy-46);
+      ctx.lineTo(ax-k*10, R.cy-38);
+      ctx.stroke();
+    }
+  }
+}
+
+function drawCookingHand(){
+  if (!g || g.handT<=0) return;
+  var a=clamp(g.handT/0.18,0,1);
+  var prog=1-g.lift;
+  var x=R.wx+R.rx*0.72;
+  var y=R.cy-R.ry*0.46-Math.sin(prog*Math.PI)*24;
+  var rot=-0.42+Math.sin(prog*Math.PI)*0.95;
+  drawHand(x-1,y+8,rot,1.0,a);
+  drawSpatula(x,y,rot,1.0,a);
+}
+
 function drawResult(){
   ctx.fillStyle='rgba(24,12,6,0.66)';
   ctx.fillRect(0,0,W,H);
@@ -1548,29 +1650,26 @@ function drawResult(){
   ctx.font='bold 30px '+FONT;
   ctx.fillText('这盘番茄炒蛋',0,-C.h/2+46);
 
-  // 评级小印章
-  ctx.save();
-  ctx.translate(-C.w/2+78, -C.h/2+104);
-  ctx.rotate(-0.12);
-  ctx.strokeStyle='rgba(176,42,28,0.75)'; ctx.lineWidth=3;
-  rr(-62,-22,124,44,8); ctx.stroke();
-  ctx.fillStyle='rgba(176,42,28,0.9)';
-  ctx.font='bold 20px '+FONT;
-  ctx.fillText(g.rate,0,1);
-  ctx.restore();
-
   ctx.fillStyle='#b02a1c';
-  ctx.font='bold 148px '+FONT;
-  ctx.fillText(String(Math.round(g.scoreShow)),0,-152);
+  ctx.font='bold 140px '+FONT;
+  ctx.fillText(String(Math.round(g.scoreShow)),0,-190);
   ctx.fillStyle='#8a2418';
-  ctx.font='bold 32px '+FONT;
-  ctx.fillText('分',0,-52);
+  ctx.font='bold 30px '+FONT;
+  ctx.fillText('分',0,-96);
+
+  // 厨艺评级
+  ctx.fillStyle='#8a2418';
+  ctx.font='bold 26px '+FONT;
+  ctx.fillText(g.rate,0,-50);
+  ctx.strokeStyle='rgba(138,36,24,0.45)'; ctx.lineWidth=2;
+  ctx.beginPath(); ctx.moveTo(-C.w/2+70,-52); ctx.lineTo(-C.w/2+108,-52); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(C.w/2-108,-52); ctx.lineTo(C.w/2-70,-52); ctx.stroke();
 
   var rows=[['heat','火候'],['season','调味'],['toss','翻炒'],['pres','呈现']];
   for (var i=0;i<rows.length;i++){
     var k=rows[i][0], nm=rows[i][1];
     var v=g.sub[k], mx=subMax(k);
-    var yy=-4+i*40;
+    var yy=16+i*40;
     ctx.textAlign='left';
     ctx.font='22px '+FONT;
     ctx.fillStyle='#5a4433';
@@ -1592,7 +1691,7 @@ function drawResult(){
   var lines=wrapText(g.comment,C.w-80,font);
   ctx.font=font; ctx.fillStyle='#4a3527';
   for (var j=0;j<lines.length;j++){
-    ctx.fillText(lines[j],0,182+j*36);
+    ctx.fillText(lines[j],0,192+j*34);
   }
   ctx.restore();
 
@@ -1614,7 +1713,7 @@ function update(dt){
     if (g.serveT>1.0) g.phase='result';
   }
   if (g.phase==='result' && g.scoreShow<g.score){
-    g.scoreShow = Math.min(g.score, g.scoreShow + dt*90);
+    g.scoreShow = Math.min(g.score, g.scoreShow + dt*120);
   }
 
   if (g.fire) g.temp = Math.min(1, g.temp + dt*0.105);
@@ -1630,6 +1729,14 @@ function update(dt){
   if (g.tomato) g.tomCook = Math.min(1.6, g.tomCook + dt*(0.06+0.10*heat));
   g.cook = g.tomato ? g.tomCook : (g.egg ? g.eggCook*0.45 : 0);
   g.lift += (0-g.lift)*6*dt;
+
+  // 提示与手
+  if (g.phase==='play') g.sinceAct += dt;
+  g.handT = Math.max(0, g.handT - dt);
+  if (g.phase==='play' && g.sinceAct>3.2){
+    var ht=hintTarget();
+    if (ht && ht.type==='swipe') g.tilt = Math.sin(nowSec*4)*0.042;
+  }
 
   // 猫
   cat.react = Math.max(0, cat.react - dt*0.7);
@@ -1700,6 +1807,9 @@ function render(){
   drawOilBottle();
   drawSaltBottle();
   drawSugarBottle();
+
+  drawHint();
+  drawCookingHand();
 
   if (g.phase!=='result'){
     drawTimer();
